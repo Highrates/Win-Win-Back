@@ -7,12 +7,13 @@ import {
   HttpCode,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Put,
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { UserRole } from '@prisma/client';
+import { AuditAction, UserRole } from '@prisma/client';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -21,6 +22,8 @@ import { SetUserGroupMembershipAdminDto } from '../user-groups/dto/user-group-ad
 import { UserGroupsService } from '../user-groups/user-groups.service';
 import { UsersService } from './users.service';
 import { DesignerInviteService } from '../auth/designer-invite.service';
+import { DesignerSiteVisibilityDto } from './dto/user-profile.dto';
+import { AuditService } from '../audit/audit.service';
 
 /** Список покупателей (роль USER) для админки. */
 @Controller('users/admin')
@@ -31,6 +34,7 @@ export class UsersAdminController {
     private readonly users: UsersService,
     private readonly userGroups: UserGroupsService,
     private readonly designerInvites: DesignerInviteService,
+    private readonly audit: AuditService,
   ) {}
 
   @Get('partner-applications/pending-count')
@@ -144,6 +148,31 @@ export class UsersAdminController {
   @Get(':id/group')
   userGroup(@Param('id') id: string) {
     return this.userGroups.getMembershipForUser(id);
+  }
+
+  /** Публикация / скрытие страницы дизайнера на витрине (`Designer.isPublic`). */
+  @Patch(':id/designer-site-visibility')
+  async setDesignerSiteVisibility(
+    @Param('id') id: string,
+    @Body() dto: DesignerSiteVisibilityDto,
+    @CurrentUser('sub') actorUserId: string,
+  ) {
+    const result = await this.users.setDesignerSiteVisibility(id, dto.visible, { byAdmin: true });
+    await this.audit.log({
+      action: AuditAction.UPDATE,
+      entityType: 'Designer',
+      entityId: id,
+      httpMethod: 'PATCH',
+      path: `/api/v1/users/admin/${id}/designer-site-visibility`,
+      actorUserId,
+      metadata: {
+        visible: dto.visible,
+        designerSlug: result.designerSlug ?? undefined,
+        designerSiteVisible: result.designerSiteVisible,
+        designerSiteHiddenByAdmin: result.designerSiteHiddenByAdmin,
+      },
+    });
+    return result;
   }
 
   @Put(':id/group')

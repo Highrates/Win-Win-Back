@@ -61,4 +61,53 @@ describe('CatalogAdminService', () => {
     await svc.recalculateAllFormulaProductPrices();
     expect(recalculateAllFormulaProductPrices).toHaveBeenCalledTimes(1);
   });
+
+  it('createBrand по умолчанию ставит сегмент STANDARD', async () => {
+    const create = vi.fn().mockResolvedValue({ id: 'b1' });
+    const prisma = {
+      brand: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        aggregate: vi.fn().mockResolvedValue({ _max: { sortOrder: 0 } }),
+        create,
+      },
+    };
+    const svc = new CatalogAdminService(
+      prisma as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    await svc.createBrand({ name: 'Новый' } as never);
+    expect(create.mock.calls[0][0].data.segment).toBe('STANDARD');
+  });
+
+  it('updateBrand записывает сегмент только когда он передан', async () => {
+    const update = vi.fn().mockResolvedValue({ id: 'b1' });
+    const prisma = {
+      brand: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'b1', slug: 'vi-co', segment: 'PREMIUM' }),
+        update,
+      },
+    };
+    const svc = new CatalogAdminService(
+      prisma as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    await svc.updateBrand('b1', { segment: 'PREMIUM' } as never);
+    expect(update.mock.calls[0][0].data.segment).toBe('PREMIUM');
+    await svc.updateBrand('b1', { name: 'VI-CO' } as never);
+    expect(update.mock.calls[1][0].data.segment).toBeUndefined();
+    await svc.updateBrand('b1', { segment: 'STANDARD' } as never);
+    expect(update.mock.calls[2][0].data.segment).toBe('STANDARD');
+  });
 });

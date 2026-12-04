@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { UsersService } from './users.service';
 
 function makeSvc() {
@@ -123,6 +123,82 @@ describe('UsersService (admin delete)', () => {
     const svc = new UsersService(prisma as never, {} as never, {} as never, {} as never, {} as never);
 
     await expect(svc.deleteRetailUserForAdmin('admin1', 'u1')).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('UsersService.setDesignerSiteVisibility', () => {
+  function visibilitySvc(prisma: unknown) {
+    const svc = new UsersService(prisma as never, {} as never, {} as never, {} as never, {} as never);
+    vi.spyOn(svc, 'getUserProfileVitrine').mockResolvedValue({ designerSiteVisible: true } as never);
+    return svc;
+  }
+
+  it('отказывает не-партнёру', async () => {
+    const update = vi.fn();
+    const svc = visibilitySvc({
+      userProfile: { findUnique: vi.fn().mockResolvedValue({ winWinPartnerApproved: false }) },
+      designer: { update },
+    });
+    await expect(svc.setDesignerSiteVisibility('U1', true)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('создаёт запись дизайнера при первой публикации и пишет isPublic', async () => {
+    const create = vi.fn().mockResolvedValue({ id: 'd1' });
+    const update = vi.fn().mockResolvedValue({ id: 'd1' });
+    const findDesigner = vi.fn().mockResolvedValue(null);
+    const svc = visibilitySvc({
+      userProfile: { findUnique: vi.fn().mockResolvedValue({ winWinPartnerApproved: true }) },
+      user: {
+        findUnique: vi.fn().mockResolvedValue({
+          email: 'ann@example.com',
+          profile: { firstName: 'Ann', lastName: 'Lee', avatarUrl: null },
+        }),
+      },
+      designer: {
+        findUnique: findDesigner,
+        aggregate: vi.fn().mockResolvedValue({ _max: { sortOrder: 3 } }),
+        create,
+        update,
+      },
+    });
+
+    await svc.setDesignerSiteVisibility('U1', true);
+
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0].data).toEqual(
+      expect.objectContaining({ userId: 'U1', isPublic: false, sortOrder: 4 }),
+    );
+    expect(update).toHaveBeenCalledWith({
+      where: { userId: 'U1' },
+      data: { isPublic: true, siteHiddenByAdmin: false },
+    });
+  });
+
+  it('повторная публикация не создаёт вторую запись и снова пишет isPublic', async () => {
+    const create = vi.fn();
+    const update = vi.fn().mockResolvedValue({ id: 'd1' });
+    const svc = visibilitySvc({
+      userProfile: { findUnique: vi.fn().mockResolvedValue({ winWinPartnerApproved: true }) },
+      designer: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'd1', userId: 'U1' }),
+        create,
+        update,
+      },
+    });
+
+    await svc.setDesignerSiteVisibility('U1', true);
+    await svc.setDesignerSiteVisibility('U1', false, { byAdmin: true });
+
+    expect(create).not.toHaveBeenCalled();
+    expect(update).toHaveBeenNthCalledWith(1, {
+      where: { userId: 'U1' },
+      data: { isPublic: true, siteHiddenByAdmin: false },
+    });
+    expect(update).toHaveBeenNthCalledWith(2, {
+      where: { userId: 'U1' },
+      data: { isPublic: false, siteHiddenByAdmin: true },
+    });
   });
 });
 

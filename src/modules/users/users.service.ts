@@ -466,18 +466,20 @@ export class UsersService {
 
     let designerSlug: string | null = null;
     let designerSiteVisible = false;
+    let designerSiteHiddenByAdmin = false;
     let designerLikesUserCount: number | null = null;
     let designerCasesCount: number | null = null;
     if (p.winWinPartnerApproved) {
       const [designer, casesCount] = await Promise.all([
         this.prisma.designer.findUnique({
           where: { userId },
-          select: { slug: true, isPublic: true, likesUserCount: true },
+          select: { slug: true, isPublic: true, likesUserCount: true, siteHiddenByAdmin: true },
         }),
         this.prisma.case.count({ where: { userId } }),
       ]);
       designerSlug = designer?.slug ?? null;
       designerSiteVisible = designer?.isPublic ?? false;
+      designerSiteHiddenByAdmin = designer?.siteHiddenByAdmin === true && !designer.isPublic;
       designerLikesUserCount = typeof designer?.likesUserCount === 'number' ? designer.likesUserCount : null;
       designerCasesCount = typeof casesCount === 'number' ? casesCount : null;
     }
@@ -493,6 +495,7 @@ export class UsersService {
       this.isReferralInviteCodeExempt(email),
       designerSlug,
       designerSiteVisible,
+      designerSiteHiddenByAdmin,
       designerLikesUserCount,
       designerCasesCount,
       userGroupLabel,
@@ -500,8 +503,16 @@ export class UsersService {
     );
   }
 
-  /** Видимость страницы дизайнера на сайте (только одобренные партнёры). */
-  async setDesignerSiteVisibility(userId: string, visible: boolean) {
+  /**
+   * Видимость страницы дизайнера на сайте (только одобренные партнёры).
+   * `byAdmin`: скрытие помечает `siteHiddenByAdmin`, публикация сбрасывает флаг.
+   * Самостоятельное изменение дизайнером флаг тоже сбрасывает.
+   */
+  async setDesignerSiteVisibility(
+    userId: string,
+    visible: boolean,
+    opts?: { byAdmin?: boolean },
+  ) {
     const p = await this.prisma.userProfile.findUnique({
       where: { userId },
       select: { winWinPartnerApproved: true },
@@ -510,9 +521,10 @@ export class UsersService {
       throw new ForbiddenException('Доступно только партнёрам Wupapa');
     }
     await this.ensureDesignerRecordForWinWinPartner(userId);
+    const siteHiddenByAdmin = Boolean(opts?.byAdmin) && !visible;
     await this.prisma.designer.update({
       where: { userId },
-      data: { isPublic: visible },
+      data: { isPublic: visible, siteHiddenByAdmin },
     });
     return this.getUserProfileVitrine(userId);
   }
@@ -1109,7 +1121,7 @@ export class UsersService {
   /** Заявка на статус партнёра Wupapa (текст + CV). */
   async submitPartnerApplication(
     userId: string,
-    file: Express.Multer.File,
+    file: Express.Multer.File | undefined,
     coverLetter: string,
     referralCode: string | undefined,
   ) {
@@ -1120,10 +1132,6 @@ export class UsersService {
     if (text.length > 50_000) {
       throw new BadRequestException('Слишком длинный текст');
     }
-    if (!file) {
-      throw new BadRequestException('Прикрепите файл CV');
-    }
-
     const before = await this.prisma.userProfile.findUnique({ where: { userId } });
     if (before?.winWinPartnerApproved) {
       throw new BadRequestException('Вы уже дизайнер-партнёр Wupapa');
@@ -1153,8 +1161,11 @@ export class UsersService {
       storedRef = inv.winWinReferralCode;
     }
 
-    this.media.assertLkProfileRichFile(file);
-    const { publicUrl } = await this.uploadToUserProfileFolder(userId, file);
+    let publicUrl: string | null = null;
+    if (file) {
+      this.media.assertLkProfileRichFile(file);
+      publicUrl = (await this.uploadToUserProfileFolder(userId, file)).publicUrl;
+    }
     const now = new Date();
 
     await this.prisma.userProfile.upsert({

@@ -25,7 +25,9 @@
     "catalog:apply-batch": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/catalog/apply-batch-migration.ts",
     "catalog:products-to-add-report": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/catalog/report-products-to-add.ts",
     "catalog:products-to-add-families": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/catalog/group-products-to-add-families.ts",
-    "catalog:intake-template": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/catalog/generate-catalog-intake-template.ts"
+    "catalog:intake-template": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/catalog/generate-catalog-intake-template.ts",
+    "catalog:import-products-to-add": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/catalog/import-products-to-add.ts",
+    "catalog:backfill-products-to-add-specs": "ts-node --compiler-options '{\"module\":\"CommonJS\"}' scripts/catalog/backfill-products-to-add-specs.ts"
   },
   "prisma": {
     "seed": "ts-node --compiler-options {\"module\":\"CommonJS\"} prisma/seed.ts"

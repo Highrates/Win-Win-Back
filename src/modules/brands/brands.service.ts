@@ -42,7 +42,9 @@ export class BrandsService {
     }
     return this.prisma.brand.findMany({
       where,
-      orderBy: { sortOrder: 'asc' },
+      // Список /brands сортирует по имени на клиенте. Поле sortOrder в ответе
+      // нужно шапке: publicBrandsMenuSlice берёт первые бренды меню по нему.
+      orderBy: { name: 'asc' },
       include: { _count: { select: { products: true } } },
     });
   }

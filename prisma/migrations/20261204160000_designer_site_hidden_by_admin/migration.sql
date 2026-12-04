@@ -1,0 +1,1 @@
+ALTER TABLE "Designer" ADD COLUMN "siteHiddenByAdmin" BOOLEAN NOT NULL DEFAULT false;

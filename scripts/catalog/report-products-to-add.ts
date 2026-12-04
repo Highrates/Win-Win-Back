@@ -109,32 +109,51 @@ const PHOTO_DIRS: { kind: PhotoKind; folder: string; prefix: RegExp }[] = [
 function parsePhotoFileName(fileName: string, kind: PhotoKind, folder: string): PhotoFile | null {
   if (!/\.jpe?g$/i.test(fileName)) return null;
   const bare = fileName.replace(/\.(jpe?g)$/i, '');
-  // ZT=SKU 0101  or  ZT=SKU 0101 0102  or  CJT=SKU0101 (missing space)
-  const m =
+
+  // Legacy: ZT=SKU 0101  /  ZT=SKU 0101 0102  /  CJT=SKU0101
+  const legacy =
     /^(?:ZT|CJT|YS)=(.+?)\s+(\d{3,4})(?:\s+\d{3,4})*$/i.exec(bare) ||
     /^(?:ZT|CJT|YS)=(.+?)(\d{4})$/i.exec(bare);
-  if (!m) {
-    // fallback: strip prefix only
-    const stripped = bare.replace(/^(?:ZT|CJT|YS)=/i, '').trim();
-    if (!stripped) return null;
+  if (legacy) {
+    const articleKey = legacy[1]!.trim();
+    const seq = Number.parseInt(legacy[2]!, 10);
     return {
       kind,
       fileName,
       relPath: path.join(folder, fileName),
-      articleKey: stripped,
-      articleNorm: normArticle(stripped),
-      seq: null,
+      articleKey,
+      articleNorm: normArticle(articleKey),
+      seq: Number.isFinite(seq) ? seq : null,
     };
   }
-  const articleKey = m[1]!.trim();
-  const seq = Number.parseInt(m[2]!, 10);
+
+  // Current: {SKU}-1.jpg / {SKU}-101.jpg  (optional spaces around dash)
+  // SKU itself may contain hyphens — strip only the trailing -{seq}.
+  const current = /^(.+?)\s*-\s*(\d+)$/.exec(bare);
+  if (current) {
+    const articleKey = current[1]!.trim();
+    const seq = Number.parseInt(current[2]!, 10);
+    if (!articleKey) return null;
+    return {
+      kind,
+      fileName,
+      relPath: path.join(folder, fileName),
+      articleKey,
+      articleNorm: normArticle(articleKey),
+      seq: Number.isFinite(seq) ? seq : null,
+    };
+  }
+
+  // Fallback: strip legacy prefix only
+  const stripped = bare.replace(/^(?:ZT|CJT|YS)=/i, '').trim();
+  if (!stripped) return null;
   return {
     kind,
     fileName,
     relPath: path.join(folder, fileName),
-    articleKey,
-    articleNorm: normArticle(articleKey),
-    seq: Number.isFinite(seq) ? seq : null,
+    articleKey: stripped,
+    articleNorm: normArticle(stripped),
+    seq: null,
   };
 }
 

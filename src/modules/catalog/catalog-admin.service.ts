@@ -642,6 +642,7 @@ export class CatalogAdminService {
         siteUrl: dto.siteUrl == null ? null : dto.siteUrl.trim() || null,
         seoTitle: dto.seoTitle?.trim() || null,
         seoDescription: dto.seoDescription?.trim() || null,
+        segment: dto.segment ?? 'STANDARD',
       },
       include: { _count: { select: { products: true } } },
     });
@@ -697,6 +698,7 @@ export class CatalogAdminService {
       data.seoDescription = dto.seoDescription?.trim() || null;
     }
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
+    if (dto.segment !== undefined) data.segment = dto.segment;
 
     return this.prisma.brand.update({
       where: { id },

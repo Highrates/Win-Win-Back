@@ -36,6 +36,8 @@ export type UserProfileVitrineDto = {
   referralInviteCodeExempt: boolean;
   designerSlug: string | null;
   designerSiteVisible: boolean;
+  /** Страницу снял администратор (подсказка в ЛК). */
+  designerSiteHiddenByAdmin: boolean;
   /** Реальные лайки на дизайнера (если есть designer record). */
   designerLikesUserCount: number | null;
   /** Количество кейсов дизайнера (если есть designer record). */
@@ -84,6 +86,7 @@ export function mapUserProfileToVitrineDto(
   referralInviteCodeExempt: boolean,
   designerSlug: string | null,
   designerSiteVisible: boolean,
+  designerSiteHiddenByAdmin: boolean,
   designerLikesUserCount: number | null,
   designerCasesCount: number | null,
   userGroupLabel: string | null,
@@ -95,6 +98,7 @@ export function mapUserProfileToVitrineDto(
     referralInviteCodeExempt,
     designerSlug,
     designerSiteVisible,
+    designerSiteHiddenByAdmin,
     designerLikesUserCount,
     designerCasesCount,
     userGroupLabel,

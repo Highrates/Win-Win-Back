@@ -50,6 +50,7 @@ export class UsersController {
   }
 
   @Patch('me/designer-site-visibility')
+  @Throttle({ default: { ttl: 60_000, limit: 20 } })
   setDesignerSiteVisibility(@CurrentUser('sub') userId: string, @Body() dto: DesignerSiteVisibilityDto) {
     return this.usersService.setDesignerSiteVisibility(userId, dto.visible);
   }
@@ -142,7 +143,7 @@ export class UsersController {
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: LK_PARTNER_CV_MAX } }))
   async submitPartnerApplication(
     @CurrentUser('sub') userId: string,
-    @UploadedFile() file: Express.Multer.File,
+    @UploadedFile() file: Express.Multer.File | undefined,
     @Body('coverLetter') coverLetter: string,
     @Body('referralCode') referralCode: string,
   ) {

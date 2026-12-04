@@ -184,6 +184,10 @@ export class CreateBrandAdminDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsIn(['PREMIUM', 'STANDARD'])
+  segment?: 'PREMIUM' | 'STANDARD';
 }
 
 export class UpdateBrandAdminDto {
@@ -248,6 +252,10 @@ export class UpdateBrandAdminDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsOptional()
+  @IsIn(['PREMIUM', 'STANDARD'])
+  segment?: 'PREMIUM' | 'STANDARD';
 }
 
 export class ReorderCategoriesDto {
