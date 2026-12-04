@@ -176,6 +176,7 @@ describe('PricingAdminService profiles CRUD', () => {
     expect(prisma.pricingProfile.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
+          market: 'RU',
           categories: { some: { categoryId: { in: ['cat-a'] } } },
         },
         orderBy: [{ isDefault: 'asc' }, { sortOrder: 'asc' }],
@@ -197,6 +198,7 @@ describe('PricingAdminService profiles CRUD', () => {
     expect(prisma.pricingProfile.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
+          market: 'RU',
           categories: { some: { categoryId: { in: ['cat-light'] } } },
         },
       }),
@@ -207,5 +209,56 @@ describe('PricingAdminService profiles CRUD', () => {
     prisma.pricingProfile.findUnique.mockResolvedValue(profileEntity);
     await expect(svc.deleteProfile('pp-1')).rejects.toThrow('Нельзя удалить основной профиль');
     expect(prisma.pricingProfile.delete).not.toHaveBeenCalled();
+  });
+});
+
+describe('PricingAdminService preview and public markets', () => {
+  const prisma = {
+    pricingProfile: {
+      findFirst: vi.fn(),
+      findMany: vi.fn(),
+    },
+  };
+  const svc = new PricingAdminService(prisma as never);
+
+  it('findDefaultProfile берёт основной профиль переданной страны', async () => {
+    prisma.pricingProfile.findFirst.mockResolvedValue({ ...profileEntity, market: 'KZ' });
+    await svc.findDefaultProfile('KZ');
+    expect(prisma.pricingProfile.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { isDefault: true, market: 'KZ' } }),
+    );
+  });
+
+  it('previewRetailPrice считает по профилю указанной страны', async () => {
+    prisma.pricingProfile.findFirst.mockResolvedValue(profileEntity);
+    const result = await svc.previewRetailPrice({
+      categoryIds: ['cat-a'],
+      costPriceCny: 1000,
+      weightKg: 30,
+      volumeM3: 0.15,
+      market: 'KZ',
+    });
+    expect(prisma.pricingProfile.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ market: 'KZ' }),
+      }),
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it('listPublicMarkets отдаёт курс основного профиля каждой страны', async () => {
+    prisma.pricingProfile.findMany.mockResolvedValue([
+      { market: 'RU', cnyRate: new Prisma.Decimal(11.5) },
+      { market: 'UZ', cnyRate: new Prisma.Decimal(1600) },
+      { market: 'KZ', cnyRate: new Prisma.Decimal(70) },
+      { market: 'BY', cnyRate: new Prisma.Decimal('0.45') },
+    ]);
+    const rows = await svc.listPublicMarkets();
+    expect(rows.map((row) => [row.code, row.cnyRate])).toEqual([
+      ['RU', 11.5],
+      ['UZ', 1600],
+      ['KZ', 70],
+      ['BY', 0.45],
+    ]);
   });
 });

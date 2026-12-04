@@ -169,6 +169,27 @@ export class CreateSourcingRequestDto {
   @IsString()
   @Matches(/^[A-Za-z0-9_-]{8,64}$/, { message: 'Некорректный ключ отправки заявки' })
   clientRequestId?: string;
+
+  /** SELECTION — подбор. DDP_QUOTE — расчёт DDP по товару каталога. */
+  @IsOptional()
+  @IsIn(['SELECTION', 'DDP_QUOTE'])
+  kind?: 'SELECTION' | 'DDP_QUOTE';
+
+  @IsOptional()
+  @Transform(({ value }) => trimOptionalString(value))
+  @IsString()
+  @MaxLength(64)
+  productId?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => trimOptionalString(value))
+  @IsString()
+  @MaxLength(64)
+  variantId?: string;
+
+  @IsOptional()
+  @IsIn(['RU', 'UZ', 'KZ', 'BY'])
+  market?: 'RU' | 'UZ' | 'KZ' | 'BY';
 }
 
 export type CreateSourcingRequestProductPayload = CreateSourcingRequestProductDto;
@@ -190,6 +211,10 @@ export function parseCreateSourcingRequestPayload(raw: string): CreateSourcingRe
   if (errors.length) {
     const messages = flattenValidationErrors(errors);
     throw new BadRequestException(messages.length ? messages : 'Некорректный payload');
+  }
+
+  if (dto.kind === 'DDP_QUOTE' && (!dto.productId || !dto.variantId || !dto.market)) {
+    throw new BadRequestException('Для расчёта DDP нужны товар, вариант и страна');
   }
 
   dto.products.forEach((product, index) => {

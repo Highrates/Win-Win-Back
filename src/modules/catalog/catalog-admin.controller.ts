@@ -419,23 +419,53 @@ export class CatalogAdminController {
   }
 
   @Post('pricing-profiles')
-  async createPricingProfile(@Body() dto: UpsertPricingProfileAdminDto) {
+  async createPricingProfile(@Body() dto: UpsertPricingProfileAdminDto, @Req() req: Request) {
     const row = await this.pricingAdmin.createProfile(dto);
     await this.catalogAdmin.recalculateAllFormulaProductPrices();
+    const path = (req.originalUrl || req.url || '').split('?')[0];
+    await this.audit.log({
+      action: AuditAction.CREATE,
+      entityType: 'PricingProfile',
+      entityId: row.id,
+      path,
+      httpMethod: 'POST',
+      metadata: { name: row.name, market: row.market },
+    });
     return row;
   }
 
   @Patch('pricing-profiles/:id')
-  async updatePricingProfile(@Param('id') id: string, @Body() dto: PatchPricingProfileAdminDto) {
+  async updatePricingProfile(
+    @Param('id') id: string,
+    @Body() dto: PatchPricingProfileAdminDto,
+    @Req() req: Request,
+  ) {
     const row = await this.pricingAdmin.updateProfile(id, dto);
     await this.catalogAdmin.recalculateAllFormulaProductPrices();
+    const path = (req.originalUrl || req.url || '').split('?')[0];
+    await this.audit.log({
+      action: AuditAction.UPDATE,
+      entityType: 'PricingProfile',
+      entityId: row.id,
+      path,
+      httpMethod: 'PATCH',
+      metadata: { name: row.name, market: row.market },
+    });
     return row;
   }
 
   @Delete('pricing-profiles/:id')
-  async deletePricingProfile(@Param('id') id: string) {
+  async deletePricingProfile(@Param('id') id: string, @Req() req: Request) {
     await this.pricingAdmin.deleteProfile(id);
     await this.catalogAdmin.recalculateAllFormulaProductPrices();
+    const path = (req.originalUrl || req.url || '').split('?')[0];
+    await this.audit.log({
+      action: AuditAction.DELETE,
+      entityType: 'PricingProfile',
+      entityId: id,
+      path,
+      httpMethod: 'DELETE',
+    });
     return { ok: true };
   }
 
@@ -444,8 +474,10 @@ export class CatalogAdminController {
     return this.pricingAdmin.previewRetailPrice({
       categoryIds: dto.categoryIds,
       costPriceCny: dto.costPriceCny,
+      exwMarkupPct: dto.exwMarkupPct,
       weightKg: dto.weightKg,
       volumeM3: dto.volumeM3,
+      market: dto.market,
     });
   }
 
@@ -455,6 +487,7 @@ export class CatalogAdminController {
       retailRub: dto.retailRub,
       weightKg: dto.weightKg,
       volumeM3: dto.volumeM3,
+      exwMarkupPct: dto.exwMarkupPct,
     });
   }
 
@@ -464,6 +497,7 @@ export class CatalogAdminController {
       costPriceCny: dto.costPriceCny,
       weightKg: dto.weightKg,
       volumeM3: dto.volumeM3,
+      exwMarkupPct: dto.exwMarkupPct,
     });
   }
 

@@ -6,6 +6,12 @@ import {
   type PricingProfileCalcInput,
 } from './pricing-calculation';
 import {
+  PRICING_MARKETS,
+  PRICING_MARKET_META,
+  parsePricingMarket,
+  type PricingMarketCode,
+} from './pricing-markets';
+import {
   batchForwardRetailFromProfileCalc,
   forwardRetailFromProfileCalc,
   reverseRetailToCnyFromProfileCalc,
@@ -14,6 +20,7 @@ import {
 
 export type PricingProfileAdminRow = {
   id: string;
+  market: PricingMarketCode;
   name: string;
   sortOrder: number;
   isDefault: boolean;
@@ -39,6 +46,7 @@ export type PricingProfileAdminRow = {
 
 export type UpsertPricingProfileDto = {
   name?: string;
+  market?: string;
   containerType: string;
   cnyRate: number;
   usdRate: number;
@@ -68,6 +76,7 @@ function d(n: number): Prisma.Decimal {
 
 function rowToAdmin(p: {
   id: string;
+  market: PricingMarketCode | string;
   name: string;
   sortOrder: number;
   isDefault: boolean;
@@ -92,6 +101,7 @@ function rowToAdmin(p: {
 }): PricingProfileAdminRow {
   return {
     id: p.id,
+    market: parsePricingMarket(String(p.market)),
     name: p.name,
     sortOrder: p.sortOrder,
     isDefault: p.isDefault,
@@ -136,9 +146,11 @@ export class PricingAdminService {
     const cmv = this.normOptionalContainerMax(dto.containerMaxVolumeM3);
     this.assertContainerPair(cmw, cmv);
 
-    const existingCount = await this.prisma.pricingProfile.count();
+    const market = parsePricingMarket(dto.market);
+    const existingCount = await this.prisma.pricingProfile.count({ where: { market } });
     const created = await this.prisma.pricingProfile.create({
       data: {
+        market,
         name: (dto.name ?? '').trim(),
         sortOrder: 0,
         isDefault: existingCount === 0,
@@ -282,7 +294,7 @@ export class PricingAdminService {
     if (!existing) throw new NotFoundException('Профиль не найден');
     await this.prisma.$transaction([
       this.prisma.pricingProfile.updateMany({
-        where: { isDefault: true },
+        where: { isDefault: true, market: existing.market },
         data: { isDefault: false },
       }),
       this.prisma.pricingProfile.update({
@@ -332,10 +344,30 @@ export class PricingAdminService {
     return this.profileEntityToCalc(row);
   }
 
-  /** Основной профиль (isDefault) — для заявок на подбор без категории. */
-  async findDefaultProfile() {
-    return this.prisma.pricingProfile.findFirst({
+  /** Курсы EXW и подписи стран для витрины. Курс — из основного профиля страны. */
+  async listPublicMarkets() {
+    const defaults = await this.prisma.pricingProfile.findMany({
       where: { isDefault: true },
+      select: { market: true, cnyRate: true },
+    });
+    return PRICING_MARKETS.map((code) => {
+      const meta = PRICING_MARKET_META[code];
+      const row = defaults.find((p) => p.market === code);
+      return {
+        code,
+        label: meta.label,
+        shortLabel: meta.shortLabel,
+        currency: meta.currency,
+        destination: meta.destination,
+        cnyRate: row ? row.cnyRate.toNumber() : null,
+      };
+    });
+  }
+
+  /** Основной профиль страны. Подбор и сохранённая цена в ₽ остаются на РФ, если рынок не передан. */
+  async findDefaultProfile(market: PricingMarketCode = 'RU') {
+    return this.prisma.pricingProfile.findFirst({
+      where: { isDefault: true, market },
       orderBy: { updatedAt: 'desc' },
     });
   }
@@ -376,11 +408,12 @@ export class PricingAdminService {
   }
 
   /** Профиль по пересечению категорий товара; при нескольких совпадениях — не основной (специфичный) первым. */
-  async findProfileForCategoryIds(categoryIds: string[]) {
+  async findProfileForCategoryIds(categoryIds: string[], market: PricingMarketCode = 'RU') {
     const uniq = [...new Set(categoryIds.filter(Boolean))];
     if (!uniq.length) return null;
     return this.prisma.pricingProfile.findFirst({
       where: {
+        market,
         categories: { some: { categoryId: { in: uniq } } },
       },
       orderBy: [{ isDefault: 'asc' }, { sortOrder: 'asc' }],
@@ -394,11 +427,13 @@ export class PricingAdminService {
     costPriceCny: number;
     weightKg: number;
     volumeM3: number;
+    exwMarkupPct?: number | null;
+    market?: PricingMarketCode;
   }): Promise<
     | { ok: true; retailRub: number; mskRub: number }
     | { ok: false; error: 'NO_PROFILE' | 'INVALID_INPUT' }
   > {
-    const { categoryIds, costPriceCny, weightKg, volumeM3 } = dto;
+    const { categoryIds, costPriceCny, weightKg, volumeM3, exwMarkupPct, market } = dto;
     if (
       !Number.isFinite(costPriceCny) ||
       costPriceCny <= 0 ||
@@ -409,7 +444,7 @@ export class PricingAdminService {
     ) {
       return { ok: false, error: 'INVALID_INPUT' };
     }
-    const profile = await this.findProfileForCategoryIds(categoryIds);
+    const profile = await this.findProfileForCategoryIds(categoryIds, market ?? 'RU');
     if (!profile) return { ok: false, error: 'NO_PROFILE' };
 
     const calcIn = this.profileEntityToCalc(profile);
@@ -417,6 +452,7 @@ export class PricingAdminService {
       costPriceCny,
       grossWeightKg: weightKg,
       volumeM3,
+      exwMarkupPct,
     });
     return { ok: true, retailRub, mskRub };
   }
@@ -426,6 +462,7 @@ export class PricingAdminService {
     costPriceCny: number;
     weightKg: number;
     volumeM3: number;
+    exwMarkupPct?: number | null;
   }): Promise<
     | { ok: true; retailRub: number; mskRub: number; shareS: number }
     | { ok: false; error: 'NO_PROFILE' | 'INVALID_INPUT' }
@@ -460,6 +497,7 @@ export class PricingAdminService {
     retailRub: number;
     weightKg?: number;
     volumeM3?: number;
+    exwMarkupPct?: number | null;
   }): Promise<
     | {
         ok: true;

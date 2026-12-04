@@ -17,6 +17,7 @@ import { stripImageMetadata } from '../storage/strip-image-metadata';
 import { isInlineStoredFile } from '../storage/stored-file';
 import { documentSearchName, isNonMediaDocument } from '../account-documents/document-fields';
 import { OrderChatService } from '../order-chat/order-chat.service';
+import { PRICING_MARKET_META } from '../catalog/pricing-markets';
 import { assertSourcingStatusTransition } from './sourcing-status.constants';
 import { adminBucketStatuses, userScopeStatuses, resolveSourcingProductStoredName } from '@win-win/sourcing-request';
 import {
@@ -38,6 +39,7 @@ import {
   clampSourcingListLimit,
   clampSourcingListPage,
   SOURCING_FILE_MAX_BYTES,
+  SOURCING_TITLE_MAX,
 } from './sourcing-limits.constants';
 import {
   assertSourcingUploadTotalSize,
@@ -177,6 +179,8 @@ export class SourcingRequestsService {
     const duplicate = await this.findByClientRequestId(userId, payload.clientRequestId);
     if (duplicate) return duplicate;
 
+    const quote = await this.resolveDdpQuote(payload);
+
     const fileMap = new Map<string, Express.Multer.File>();
     for (const file of files) {
       if (file?.fieldname) fileMap.set(file.fieldname, file);
@@ -264,19 +268,25 @@ export class SourcingRequestsService {
             id: requestId,
             userId,
             clientRequestId: payload.clientRequestId ?? null,
-            title: payload.title,
-            deliveryCity: payload.deliveryCity ?? null,
+            kind: quote ? 'DDP_QUOTE' : 'SELECTION',
+            market: quote?.market ?? null,
+            productId: quote?.productId ?? null,
+            variantId: quote?.variantId ?? null,
+            title: quote?.title ?? payload.title,
+            deliveryCity: quote?.destination ?? payload.deliveryCity ?? null,
             items: {
               create: payload.products.map((p, sortOrder) => ({
                 id: itemIds[sortOrder],
                 sortOrder,
-                name: resolveSourcingProductStoredName({
-                  name: p.name,
-                  requestTitle: payload.title,
-                  productIndex: sortOrder,
-                  productCount: payload.products.length,
-                }),
-                productLink: p.productLink || null,
+                name: quote
+                  ? quote.variantLabel
+                  : resolveSourcingProductStoredName({
+                      name: p.name,
+                      requestTitle: payload.title,
+                      productIndex: sortOrder,
+                      productCount: payload.products.length,
+                    }),
+                productLink: (quote?.productUrl ?? p.productLink) || null,
                 material: p.material || null,
                 color: p.color || null,
                 size: p.size || null,
@@ -323,7 +333,7 @@ export class SourcingRequestsService {
         this.logger.warn(`Sourcing submit: ensure conversation failed after retries: ${msg}`);
       });
 
-      void this.notifyStaffSourcingSubmitted(requestId).catch((err) => {
+      void (quote ? this.notifyDdpQuote(requestId) : this.notifyStaffSourcingSubmitted(requestId)).catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
         this.logger.warn(`Sourcing submit: staff email notify failed: ${msg}`);
       });
@@ -559,7 +569,7 @@ export class SourcingRequestsService {
     userId?: string,
     bucket?: string,
     staffUserId?: string,
-    opts?: { from?: string; to?: string; status?: string },
+    opts?: { from?: string; to?: string; status?: string; productId?: string },
   ) {
     const pageNum = clampSourcingListPage(page);
     const take = clampSourcingListLimit(limit);
@@ -568,6 +578,7 @@ export class SourcingRequestsService {
     const createdAt = createdAtInRange(parseDashboardDateRange(opts?.from, opts?.to));
     const where: Prisma.SourcingRequestWhereInput = {
       ...(userId ? { userId } : {}),
+      ...(opts?.productId ? { productId: opts.productId } : {}),
       ...(statusExact
         ? { status: statusExact as SourcingRequestStatus }
         : statuses
@@ -627,6 +638,8 @@ export class SourcingRequestsService {
     return {
       items: rows.map((r) => ({
         id: r.id,
+        kind: r.kind,
+        market: r.market,
         title: r.title,
         deliveryCity: r.deliveryCity,
         status: r.status,
@@ -660,13 +673,21 @@ export class SourcingRequestsService {
           include: { referenceImages: { orderBy: { sortOrder: 'asc' } } },
         },
         attachments: { orderBy: { sortOrder: 'asc' } },
+        product: { select: { id: true, slug: true, name: true } },
+        variant: { select: { id: true, variantLabel: true } },
       },
     });
     if (!row) return null;
     return {
       id: row.id,
+      kind: row.kind,
+      market: row.market,
       title: row.title,
       deliveryCity: row.deliveryCity,
+      product: row.product
+        ? { id: row.product.id, slug: row.product.slug, name: row.product.name }
+        : null,
+      variant: row.variant ? { id: row.variant.id, label: row.variant.variantLabel } : null,
       status: row.status,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
@@ -822,6 +843,108 @@ export class SourcingRequestsService {
     };
   }
 
+  private frontBase(): string {
+    return (
+      this.config.get<string>('FRONTEND_PUBLIC_URL')?.replace(/\/+$/, '') ||
+      this.config.get<string>('NEXT_PUBLIC_SITE_URL')?.replace(/\/+$/, '') ||
+      'http://localhost:3000'
+    );
+  }
+
+  private async resolveDdpQuote(payload: CreateSourcingRequestPayload) {
+    if (payload.kind !== 'DDP_QUOTE' || !payload.productId || !payload.variantId || !payload.market) {
+      return null;
+    }
+    const market = payload.market;
+    const variant = await this.prisma.productVariant.findFirst({
+      where: {
+        id: payload.variantId,
+        productId: payload.productId,
+        product: { isActive: true },
+      },
+      select: {
+        id: true,
+        variantLabel: true,
+        product: { select: { id: true, slug: true, name: true } },
+      },
+    });
+    if (!variant) {
+      throw new BadRequestException('Товар или вариант для расчёта DDP не найден');
+    }
+    const meta = PRICING_MARKET_META[market];
+    const destination = payload.deliveryCity?.trim() || meta.destination;
+    const productName = variant.product.name.trim() || 'Товар';
+    const variantLabel = variant.variantLabel?.trim() || productName;
+    const title = `Расчёт DDP: ${productName}`.slice(0, SOURCING_TITLE_MAX);
+    const productUrl = `${this.frontBase()}/product/${encodeURIComponent(variant.product.slug)}?v=${encodeURIComponent(variant.id)}`;
+    return {
+      market,
+      productId: variant.product.id,
+      variantId: variant.id,
+      variantLabel,
+      title,
+      destination,
+      productUrl,
+      productName,
+      marketLabel: meta.label,
+    };
+  }
+
+  private async notifyDdpQuote(requestId: string): Promise<void> {
+    const row = await this.prisma.sourcingRequest.findUnique({
+      where: { id: requestId },
+      select: {
+        id: true,
+        title: true,
+        deliveryCity: true,
+        market: true,
+        user: { select: { email: true, profile: { select: { firstName: true } } } },
+        product: { select: { id: true, name: true, slug: true } },
+        variant: { select: { id: true, variantLabel: true } },
+      },
+    });
+    if (!row) return;
+    const frontBase = this.frontBase();
+    const shortId = requestId.length >= 8 ? `${requestId.slice(0, 4)}…${requestId.slice(-4)}` : requestId;
+    const meta = row.market ? PRICING_MARKET_META[row.market] : null;
+    const productName = row.product?.name?.trim() || row.title;
+    const variantLabel = row.variant?.variantLabel?.trim() || productName;
+    const destination = row.deliveryCity?.trim() || meta?.destination || '';
+    const marketLabel = meta?.label || row.market || '';
+    const productUrl = row.product
+      ? `${frontBase}/product/${encodeURIComponent(row.product.slug)}${row.variant ? `?v=${encodeURIComponent(row.variant.id)}` : ''}`
+      : frontBase;
+    const adminUrl = `${frontBase}/admin/orders/sourcing/${encodeURIComponent(requestId)}`;
+    const email = row.user.email?.trim();
+    if (email) {
+      await this.mail.sendDdpQuoteReceived({
+        to: email,
+        customerName: row.user.profile?.firstName,
+        requestDisplayId: shortId,
+        productName,
+        variantLabel,
+        marketLabel,
+        destination,
+        accountUrl: `${frontBase}/account/orders?tab=work`,
+      });
+    }
+    const recipients = await this.orderChat.getStaffNotifyEmailRecipients();
+    if (!recipients.length) {
+      this.logger.log('DDP quote: no staff email recipients');
+      return;
+    }
+    await this.mail.sendDdpQuoteSubmittedStaff({
+      recipients,
+      requestDisplayId: shortId,
+      productName,
+      variantLabel,
+      marketLabel,
+      destination,
+      adminUrl,
+      productUrl,
+    });
+  }
+
   private async notifyStaffSourcingSubmitted(requestId: string): Promise<void> {
     const recipients = await this.orderChat.getStaffNotifyEmailRecipients();
     if (!recipients.length) {
@@ -835,10 +958,7 @@ export class SourcingRequestsService {
       select: { id: true, title: true },
     });
     if (!row) return;
-    const frontBase =
-      this.config.get<string>('FRONTEND_PUBLIC_URL')?.replace(/\/+$/, '') ||
-      this.config.get<string>('NEXT_PUBLIC_SITE_URL')?.replace(/\/+$/, '') ||
-      'http://localhost:3000';
+    const frontBase = this.frontBase();
     const shortId =
       requestId.length >= 8 ? `${requestId.slice(0, 4)}…${requestId.slice(-4)}` : requestId;
     await this.mail.sendSourcingSubmittedStaff({

@@ -26,6 +26,13 @@ export class CatalogController {
     return this.catalogService.getCategoryRootsNav();
   }
 
+  /** Страны витрины: подписи и курс ¥ для EXW. */
+  @Public()
+  @Get('pricing-markets')
+  pricingMarkets() {
+    return this.catalogService.listPricingMarkets();
+  }
+
   /** Контекстные теги каталога для навигации. */
   @Public()
   @Get('tags')
@@ -204,6 +211,7 @@ export class CatalogController {
     @Query('v') v?: string,
     /** Размер (id или sizeSlug) без выбора SKU — фильтр галереи и цены */
     @Query('sz') sz?: string,
+    @Query('market') market?: string,
   ) {
     const userId = userIdFromBearerHeader(this.jwtService, authorization);
     const variantSlug = vs?.trim();
@@ -213,6 +221,7 @@ export class CatalogController {
       ...(variantSlug ? { variantSlug } : {}),
       ...(variantId ? { variantId } : {}),
       ...(sizeParam ? { sizeParam } : {}),
+      ...(market?.trim() ? { market: market.trim() } : {}),
       userId,
     });
   }

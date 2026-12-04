@@ -26,6 +26,7 @@ export type SourcingDraftLineForMerge = {
   quantity: number;
   unit: string;
   costPriceCny: number;
+  exwMarkupPct?: number | null;
   grossWeightKg: number | null;
   volumeM3: number | null;
   offerUnitPrice: number;

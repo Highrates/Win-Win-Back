@@ -55,6 +55,7 @@ export type CaseProductSummaryDto = {
   slug: string;
   name: string;
   price: number;
+  exwCnyMin: number | null;
   imageUrl: string | null;
   imageUrls: string[];
   casesLinkedCount: number;
@@ -87,6 +88,7 @@ const emptyProductSlot = (id: string): CaseProductSummaryDto => ({
   slug: '',
   name: 'Товар',
   price: 0,
+  exwCnyMin: null,
   imageUrl: null,
   imageUrls: [],
   casesLinkedCount: 0,
@@ -107,6 +109,7 @@ function mapProductsFromIds(
       slug: p.slug,
       name: p.name,
       price: p.price,
+      exwCnyMin: p.exwCnyMin,
       imageUrl: p.imageUrl,
       imageUrls: p.imageUrls ?? [],
       casesLinkedCount: p.casesLinkedCount,

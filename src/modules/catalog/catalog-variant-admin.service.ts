@@ -224,6 +224,7 @@ export class CatalogVariantAdminService {
       galleryProductImageIds: row.variantProductImages.map((l) => l.productImageId),
       priceMode: row.priceMode === ProductPriceMode.FORMULA ? 'formula' : 'manual',
       costPriceCny: row.costPriceCny?.toString() ?? null,
+      exwMarkupPct: row.exwMarkupPct?.toString() ?? '0',
       price: row.price.toString(),
       currency: row.currency,
       isActive: row.isActive,
@@ -251,6 +252,7 @@ export class CatalogVariantAdminService {
       where: { id: productId },
       include: {
         variants: { orderBy: { sortOrder: 'desc' }, take: 1, select: { sortOrder: true } },
+        productCategories: { select: { categoryId: true } },
       },
     });
     if (!product) throw new NotFoundException('Товар не найден');
@@ -263,6 +265,40 @@ export class CatalogVariantAdminService {
     const nextSort = (product.variants[0]?.sortOrder ?? -1) + 1;
     const hasAny = await this.prisma.productVariant.count({ where: { productId } });
     const isDefault = hasAny === 0;
+    const categoryIds = [
+      product.categoryId,
+      ...product.productCategories.map((c) => c.categoryId),
+    ];
+    const requestedMode = dto.priceMode ?? 'formula';
+    const formulaReady =
+      requestedMode === 'formula' &&
+      dto.costPriceCny != null &&
+      dto.costPriceCny > 0 &&
+      dto.weightKg != null &&
+      dto.weightKg > 0 &&
+      dto.volumeLiters != null &&
+      dto.volumeLiters > 0;
+    const priceBlock =
+      formulaReady || requestedMode === 'manual'
+        ? await this.variantPricing.resolveVariantPriceForWrite(
+            {
+              priceMode: requestedMode,
+              price: dto.price ?? 0,
+              costPriceCny: dto.costPriceCny,
+              exwMarkupPct: dto.exwMarkupPct,
+              weightKg: dto.weightKg,
+              volumeLiters: dto.volumeLiters,
+            },
+            categoryIds,
+          )
+        : {
+            price: new Prisma.Decimal(0),
+            priceMode: ProductPriceMode.FORMULA,
+            costPriceCny:
+              dto.costPriceCny != null && dto.costPriceCny > 0
+                ? new Prisma.Decimal(dto.costPriceCny)
+                : null,
+          };
 
     /**
      * При создании варианта можно не передавать selections — тогда для каждого
@@ -306,9 +342,17 @@ export class CatalogVariantAdminService {
             sortOrder: nextSort,
             isDefault,
             isActive: true,
-            price: new Prisma.Decimal(0),
+            price: priceBlock.price,
             currency: 'RUB',
-            priceMode: ProductPriceMode.MANUAL,
+            priceMode: priceBlock.priceMode,
+            costPriceCny: priceBlock.costPriceCny,
+            exwMarkupPct: new Prisma.Decimal(dto.exwMarkupPct ?? 0),
+            weightKg:
+              dto.weightKg != null && dto.weightKg > 0 ? new Prisma.Decimal(dto.weightKg) : null,
+            volumeLiters:
+              dto.volumeLiters != null && dto.volumeLiters > 0
+                ? new Prisma.Decimal(dto.volumeLiters)
+                : null,
           },
         });
         if (selections.length) {
@@ -385,6 +429,10 @@ export class CatalogVariantAdminService {
         dto.costPriceCny !== undefined
           ? dto.costPriceCny
           : existing.costPriceCny?.toNumber() ?? null,
+      exwMarkupPct:
+        dto.exwMarkupPct !== undefined
+          ? dto.exwMarkupPct
+          : existing.exwMarkupPct?.toNumber() ?? 0,
       weightKg:
         dto.weightKg !== undefined ? dto.weightKg : existing.weightKg?.toNumber() ?? null,
       volumeLiters:
@@ -406,6 +454,10 @@ export class CatalogVariantAdminService {
     const variantUpdate: Prisma.ProductVariantUpdateInput = {
       priceMode: priceBlock.priceMode,
       costPriceCny: priceBlock.costPriceCny,
+      exwMarkupPct:
+        dto.exwMarkupPct !== undefined
+          ? new Prisma.Decimal(dto.exwMarkupPct ?? 0)
+          : undefined,
       price: priceBlock.price,
       currency,
       sku,

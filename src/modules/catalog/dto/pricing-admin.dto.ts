@@ -8,6 +8,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
   Min,
   MinLength,
@@ -19,6 +20,10 @@ export class UpsertPricingProfileAdminDto {
   @IsString()
   @MaxLength(200)
   name?: string;
+
+  @IsOptional()
+  @IsIn(['RU', 'UZ', 'KZ', 'BY'])
+  market?: 'RU' | 'UZ' | 'KZ' | 'BY';
 
   @IsOptional()
   @IsBoolean()
@@ -78,6 +83,7 @@ export class UpsertPricingProfileAdminDto {
   @Type(() => Number)
   @IsNumber()
   @Min(0)
+  @Max(1000)
   markupPct!: number;
 
   @Type(() => Number)
@@ -187,6 +193,7 @@ export class PatchPricingProfileAdminDto {
   @Type(() => Number)
   @IsNumber()
   @Min(0)
+  @Max(1000)
   markupPct?: number;
 
   @IsOptional()
@@ -234,6 +241,10 @@ export class PricingPreviewAdminDto {
   @IsString({ each: true })
   categoryIds!: string[];
 
+  @IsOptional()
+  @IsIn(['RU', 'UZ', 'KZ', 'BY'])
+  market?: 'RU' | 'UZ' | 'KZ' | 'BY';
+
   @Type(() => Number)
   @IsNumber()
   costPriceCny!: number;
@@ -245,6 +256,13 @@ export class PricingPreviewAdminDto {
   @Type(() => Number)
   @IsNumber()
   volumeM3!: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  exwMarkupPct?: number | null;
 }
 
 export class PricingReversePreviewAdminDto {
@@ -264,6 +282,13 @@ export class PricingReversePreviewAdminDto {
   @IsNumber()
   @Min(0.000001)
   volumeM3?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  exwMarkupPct?: number | null;
 }
 
 export class PricingForwardDefaultPreviewAdminDto {
@@ -281,6 +306,13 @@ export class PricingForwardDefaultPreviewAdminDto {
   @IsNumber()
   @Min(0.000001)
   volumeM3!: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  exwMarkupPct?: number | null;
 }
 
 export class PricingForwardDefaultPreviewLineAdminDto {
@@ -298,6 +330,13 @@ export class PricingForwardDefaultPreviewLineAdminDto {
   @IsNumber()
   @Min(0.000001)
   volumeM3!: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  exwMarkupPct?: number | null;
 }
 
 export class PricingForwardDefaultPreviewBatchAdminDto {

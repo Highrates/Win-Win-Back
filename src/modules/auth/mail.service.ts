@@ -324,6 +324,53 @@ export class MailService {
     if (sent) this.logger.log(`Sourcing submit notify (staff) sent to ${sent} recipient(s)`);
   }
 
+  /** Подтверждение клиенту: запрос на расчёт DDP, не подбор. */
+  async sendDdpQuoteReceived(params: {
+    to: string;
+    customerName?: string | null;
+    requestDisplayId: string;
+    productName: string;
+    variantLabel: string;
+    marketLabel: string;
+    destination: string;
+    accountUrl: string;
+  }): Promise<void> {
+    const sent = await this.sendNotification(params.to, 'ddp_quote_received', {
+      'customer.greeting': customerGreeting(params.customerName),
+      'request.id': params.requestDisplayId,
+      'product.name': params.productName,
+      'variant.label': params.variantLabel,
+      'market.label': params.marketLabel,
+      'destination': params.destination,
+      'account.url': params.accountUrl,
+    });
+    if (sent) this.logger.log(`DDP quote confirmation sent to ${params.to}`);
+  }
+
+  /** Менеджеру: тип «расчёт», с товаром, вариантом, страной и городом. */
+  async sendDdpQuoteSubmittedStaff(params: {
+    recipients: string[];
+    requestDisplayId: string;
+    productName: string;
+    variantLabel: string;
+    marketLabel: string;
+    destination: string;
+    adminUrl: string;
+    productUrl: string;
+  }): Promise<void> {
+    const sent = await this.sendNotification(params.recipients, 'staff_ddp_quote_submitted', {
+      'request.id': params.requestDisplayId,
+      'request.kind': 'Расчёт DDP',
+      'product.name': params.productName,
+      'variant.label': params.variantLabel,
+      'market.label': params.marketLabel,
+      'destination': params.destination,
+      'admin.url': params.adminUrl,
+      'product.url': params.productUrl,
+    });
+    if (sent) this.logger.log(`DDP quote notify (staff) sent to ${sent} recipient(s)`);
+  }
+
   /** Новая заявка на тур в Китай. Те же получатели: `ORDER_CHAT_STAFF_EMAIL`. */
   async sendChinaTourApplicationStaff(params: {
     recipients: string[];

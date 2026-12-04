@@ -10,6 +10,7 @@ const PACKAGES = [
   'media-proxy-allowlist',
   'order-item-snapshot',
   'order-status',
+  'pricing-markets',
   'sourcing-request',
 ];
 

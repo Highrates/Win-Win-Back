@@ -9,6 +9,7 @@ export type VariantPricingInput = {
   price?: number | null;
   priceMode?: 'manual' | 'formula';
   costPriceCny?: number | null;
+  exwMarkupPct?: number | null;
   weightKg?: number | null;
   volumeLiters?: number | null;
 };
@@ -113,6 +114,7 @@ export class CatalogVariantPricingService {
 
     const { retailRub } = calcMskAndRetailRub(this.prismaPricingProfileToCalc(profile), {
       costPriceCny: cny,
+      exwMarkupPct: dto.exwMarkupPct,
       grossWeightKg: wkg,
       volumeM3: vm3,
     });
@@ -131,6 +133,7 @@ export class CatalogVariantPricingService {
         id: true,
         productId: true,
         costPriceCny: true,
+        exwMarkupPct: true,
         weightKg: true,
         volumeLiters: true,
         product: {
@@ -167,6 +170,7 @@ export class CatalogVariantPricingService {
       if (!profile) continue;
       const { retailRub } = calcMskAndRetailRub(this.prismaPricingProfileToCalc(profile), {
         costPriceCny: cny,
+        exwMarkupPct: v.exwMarkupPct?.toNumber(),
         grossWeightKg: wkg,
         volumeM3: vm3,
       });

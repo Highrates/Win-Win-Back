@@ -65,6 +65,7 @@ export type PartnerProgramSummaryDto = {
   linesMayBeIncomplete: boolean;
 };
 
+/** Сумма строк заказа. `price` — DDP в рублях, не EXW витрины. */
 function catalogTotalFromItems(items: { price: Prisma.Decimal; quantity: number }[]): Prisma.Decimal {
   let sum = new Prisma.Decimal(0);
   for (const it of items) {

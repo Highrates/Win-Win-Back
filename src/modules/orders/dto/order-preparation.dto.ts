@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsArray, IsInt, IsNumber, IsObject, IsOptional, IsString, Max, Min, MinLength } from 'class-validator';
+import { IsArray, IsIn, IsInt, IsNumber, IsObject, IsOptional, IsString, Max, Min, MinLength } from 'class-validator';
 
 export class AddOrderPreparationLineDto {
   @IsString()
@@ -18,6 +18,10 @@ export class AddOrderPreparationLineDto {
   @IsOptional()
   @IsString()
   unit?: string;
+
+  @IsOptional()
+  @IsIn(['RU', 'UZ', 'KZ', 'BY'])
+  market?: 'RU' | 'UZ' | 'KZ' | 'BY';
 
   @IsOptional()
   @IsObject()

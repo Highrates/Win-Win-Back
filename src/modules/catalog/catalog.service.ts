@@ -29,7 +29,8 @@ import {
   collectBrandMaterialIdsFromElements,
   collectSizeLabelsFromModifications,
 } from '../../meilisearch/product-search-doc';
-import { CatalogTierPricingService } from './catalog-tier-pricing.service';
+import { CatalogTierPricingService, publicDdpRub } from './catalog-tier-pricing.service';
+import { exwYuan, parsePricingMarket } from './pricing-markets';
 import {
   moscowCalendarDay,
   selectHomeRailProducts,
@@ -136,6 +137,30 @@ export type PublicCategoryTreeChild = {
 export type PublicCategoryTreeRoot = PublicCategoryTreeChild & {
   children: PublicCategoryTreeChild[];
 };
+
+function numFromDecimal(value: { toNumber(): number } | number | null | undefined): number | null {
+  if (value == null) return null;
+  const n = typeof value === 'number' ? value : value.toNumber();
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Минимальный EXW ¥ по активным вариантам. Нет себеса — null. */
+function minExwCny(
+  variants: Array<{
+    costPriceCny?: { toNumber(): number } | number | null;
+    exwMarkupPct?: { toNumber(): number } | number | null;
+  }>,
+): number | null {
+  let min: number | null = null;
+  for (const variant of variants) {
+    const cost = numFromDecimal(variant.costPriceCny);
+    if (cost == null || cost <= 0) continue;
+    const exw = exwYuan(cost, numFromDecimal(variant.exwMarkupPct) ?? 0);
+    if (!(exw > 0)) continue;
+    min = min == null ? exw : Math.min(min, exw);
+  }
+  return min;
+}
 
 @Injectable()
 export class CatalogService {
@@ -470,6 +495,10 @@ export class CatalogService {
    * структуру: модификации, пул элементов (с пулом «материал-цветов» из бренда)
    * и собранные варианты (modification + selections).
    */
+  listPricingMarkets() {
+    return this.tierPricing.listPublicMarkets();
+  }
+
   async getProductBySlug(
     slug: string,
     variantQuery?: {
@@ -477,6 +506,7 @@ export class CatalogService {
       variantId?: string;
       sizeParam?: string;
       userId?: string;
+      market?: string;
     },
   ) {
     void variantQuery;
@@ -527,6 +557,7 @@ export class CatalogService {
             price: true,
             priceMode: true,
             costPriceCny: true,
+            exwMarkupPct: true,
             weightKg: true,
             volumeLiters: true,
             sku: true,
@@ -563,6 +594,13 @@ export class CatalogService {
     const prices = displayPrices.filter((n) => n > 0);
     const priceMin = prices.length ? Math.min(...prices) : 0;
     const priceMax = prices.length ? Math.max(...prices) : 0;
+    const quotes = await this.tierPricing.quoteVariantsForMarket(
+      variantQuery?.market,
+      row.categoryId,
+      productCategories,
+      row.variants,
+    );
+    const market = parsePricingMarket(variantQuery?.market);
 
     const variants = row.variants.map((v, i) => ({
       id: v.id,
@@ -570,6 +608,11 @@ export class CatalogService {
       variantLabel: v.variantLabel,
       modificationId: v.modificationId,
       price: displayPrices[i] > 0 ? displayPrices[i] : v.price,
+      exwCny: quotes[i]?.exwCny ?? null,
+      ddpAmount:
+        market === 'RU'
+          ? publicDdpRub(v, displayPrices[i] ?? 0, quotes[i]?.ddpAmount ?? null)
+          : (quotes[i]?.ddpAmount ?? null),
       sku: v.sku,
       isDefault: v.isDefault,
       model3dUrl: v.model3dUrl,
@@ -1424,6 +1467,8 @@ export class CatalogService {
                     variantLabel: true,
                     price: true,
                     currency: true,
+                    costPriceCny: true,
+                    exwMarkupPct: true,
                     widthMm: true,
                     heightMm: true,
                     model3dUrl: true,
@@ -1472,6 +1517,7 @@ export class CatalogService {
         variantId: dv?.id ?? null,
         price: dv?.price ?? null,
         currency: dv?.currency ?? 'RUB',
+        exwCnyMin: minExwCny(p.variants),
         images,
         categoryId: p.categoryId,
         brandId: p.brandId ?? p.brand?.id ?? null,
@@ -1551,6 +1597,8 @@ export class CatalogService {
                     variantLabel: true,
                     price: true,
                     currency: true,
+                    costPriceCny: true,
+                    exwMarkupPct: true,
                     widthMm: true,
                     heightMm: true,
                     model3dUrl: true,
@@ -1585,6 +1633,7 @@ export class CatalogService {
       variantId: string | null;
       price: number | null;
       currency: string;
+      exwCnyMin: number | null;
       images: Array<{ url: string; sortOrder: number }>;
       categoryId: string | null;
       brandId: string | null;
@@ -1622,6 +1671,7 @@ export class CatalogService {
         variantId: dv?.id ?? null,
         price: dv?.price != null ? priceToNumber(dv.price) : null,
         currency: dv?.currency ?? 'RUB',
+        exwCnyMin: minExwCny(p.variants),
         images,
         categoryId: p.categoryId,
         brandId: p.brandId ?? p.brand?.id ?? null,
@@ -1730,12 +1780,13 @@ export class CatalogService {
       variants: {
         where: { isActive: true },
         orderBy: [{ isDefault: 'desc' as const }, { sortOrder: 'asc' as const }],
-        take: 1,
         select: {
           id: true,
           variantLabel: true,
           price: true,
           currency: true,
+          costPriceCny: true,
+          exwMarkupPct: true,
         },
       },
     };
@@ -1784,6 +1835,8 @@ export class CatalogService {
         variantLabel: string | null;
         price: Prisma.Decimal | number | null;
         currency: string;
+        costPriceCny?: Prisma.Decimal | number | null;
+        exwMarkupPct?: Prisma.Decimal | number | null;
       }[];
     };
 
@@ -1799,6 +1852,7 @@ export class CatalogService {
           variantId: dv?.id ?? null,
           price: dv?.price ?? null,
           currency: dv?.currency ?? 'RUB',
+          exwCnyMin: minExwCny(p.variants),
           images,
           casesLinkedCount: p.casesLinkedCount,
           qaMessageCountPublic: p.qaMessageCountPublic,
@@ -1906,12 +1960,14 @@ export class CatalogService {
               select: { url: true, alt: true },
             },
             variants: {
-              where: { isDefault: true, isActive: true },
-              take: 1,
+              where: { isActive: true },
+              orderBy: [{ isDefault: 'desc' }, { sortOrder: 'asc' }],
               select: {
                 id: true,
                 variantLabel: true,
                 price: true,
+                costPriceCny: true,
+                exwMarkupPct: true,
                 variantProductImages: {
                   take: 6,
                   orderBy: { sortOrder: 'asc' },
@@ -1946,6 +2002,7 @@ export class CatalogService {
         slug: pr.slug,
         name: displayName,
         price: dv?.price != null ? priceToNumber(dv.price) : 0,
+        exwCnyMin: minExwCny(pr.variants),
         thumbUrl: imageUrls[0] ?? null,
         imageUrls,
         casesLinkedCount: pr.casesLinkedCount,
@@ -1994,6 +2051,7 @@ export class CatalogService {
       slug: string;
       name: string;
       price: number;
+      exwCnyMin: number | null;
       imageUrl: string | null;
       /** До 6 URL общей галереи товара (как на PDP). */
       imageUrls: string[];
@@ -2020,10 +2078,11 @@ export class CatalogService {
         variants: {
           where: { isActive: true },
           orderBy: [{ isDefault: 'desc' }, { sortOrder: 'asc' }],
-          take: 1,
           select: {
             variantLabel: true,
             price: true,
+            costPriceCny: true,
+            exwMarkupPct: true,
           },
         },
       },
@@ -2037,6 +2096,7 @@ export class CatalogService {
           slug: '',
           name: 'Товар',
           price: 0,
+          exwCnyMin: null,
           imageUrl: null,
           imageUrls: [],
           casesLinkedCount: 0,
@@ -2052,6 +2112,7 @@ export class CatalogService {
         slug: r.slug,
         name: displayName,
         price: priceToNumber(dv?.price ?? 0),
+        exwCnyMin: minExwCny(r.variants),
         imageUrl: galleryUrls[0] ?? null,
         imageUrls: galleryUrls,
           casesLinkedCount: r.casesLinkedCount,
@@ -2070,6 +2131,7 @@ export type PublicSetSiblingProduct = {
   slug: string;
   name: string;
   price: unknown;
+  exwCnyMin: number | null;
   thumbUrl: string | null;
   imageUrls: string[];
   casesLinkedCount?: number;

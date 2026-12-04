@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { exwYuan } from '../catalog/pricing-markets';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { enrichProductsWithLikedByMe } from '../../common/utils/enrich-products-liked-by-me';
@@ -76,6 +77,8 @@ export class BrandsService {
                 variantLabel: true,
                 price: true,
                 currency: true,
+                costPriceCny: true,
+                exwMarkupPct: true,
                 widthMm: true,
                 heightMm: true,
                 model3dUrl: true,
@@ -113,6 +116,13 @@ export class BrandsService {
           if (m?.id && m.name) materialById.set(m.id, m.name);
         }
       }
+      const exwValues = p.variants
+        .map((v) => {
+          const cost = v.costPriceCny?.toNumber();
+          if (cost == null || !Number.isFinite(cost) || cost <= 0) return null;
+          return exwYuan(cost, v.exwMarkupPct?.toNumber());
+        })
+        .filter((n): n is number => n != null && n > 0);
       const widths = p.variants.map((v) => v.widthMm).filter((n): n is number => n != null);
       const heights = p.variants.map((v) => v.heightMm).filter((n): n is number => n != null);
       return {
@@ -123,6 +133,7 @@ export class BrandsService {
         variantId: dv?.id ?? null,
         price: dv?.price ?? null,
         currency: dv?.currency ?? 'RUB',
+        exwCnyMin: exwValues.length ? Math.min(...exwValues) : null,
         images,
         categoryId: p.categoryId,
         brandId: p.brandId ?? row.id,

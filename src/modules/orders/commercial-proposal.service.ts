@@ -89,6 +89,7 @@ export class CommercialProposalService {
     retailRub: number,
     weightKg: number | null,
     volumeM3: number | null,
+    exwMarkupPct?: number | null,
   ): number | null {
     if (!(retailRub > 0)) return null;
     if (
@@ -103,6 +104,7 @@ export class CommercialProposalService {
     }
     const rev = calcCnyFromRetailRub(calcIn, retailRub, {
       costPriceCny: 1,
+      exwMarkupPct,
       grossWeightKg: weightKg,
       volumeM3,
     });
@@ -116,6 +118,7 @@ export class CommercialProposalService {
     weightKg: number | null,
     volumeM3: number | null,
     lineLabel?: string,
+    exwMarkupPct?: number | null,
   ): number {
     if (!(costPriceCny > 0)) return 0;
     const where = lineLabel ? ` (${lineLabel})` : '';
@@ -135,6 +138,7 @@ export class CommercialProposalService {
       costPriceCny,
       weightKg,
       volumeM3,
+      exwMarkupPct,
     });
     if (!fwd.ok) {
       throw new BadRequestException(`Некорректные ¥ / вес / объём для расчёта цены в ₽${where}`);
@@ -475,6 +479,18 @@ export class CommercialProposalService {
     if (out.volumeLiters == null && vol != null && Number.isFinite(vol)) out.volumeLiters = vol;
     if (out.weightKg == null && w != null && Number.isFinite(w)) out.weightKg = w;
     return out as Prisma.InputJsonValue;
+  }
+
+  private async exwMarkupByVariantId(
+    ids: Array<string | null | undefined>,
+  ): Promise<Map<string, number>> {
+    const uniq = [...new Set(ids.map((id) => id?.trim()).filter((id): id is string => Boolean(id)))];
+    if (!uniq.length) return new Map();
+    const rows = await this.prisma.productVariant.findMany({
+      where: { id: { in: uniq } },
+      select: { id: true, exwMarkupPct: true },
+    });
+    return new Map(rows.map((row) => [row.id, row.exwMarkupPct?.toNumber() ?? 0]));
   }
 
   private async enrichLinesWithVariantGross<
@@ -916,6 +932,9 @@ export class CommercialProposalService {
     }
     const patchedIds = new Set(pairs.map((p) => p.line.id));
     const changes: PiExcelLineChange[] = [];
+    const markupByVariant = await this.exwMarkupByVariantId(
+      draftLines.map((l) => l.productVariantId),
+    );
 
     const nextLines: CommercialProposalLineInputDto[] = draftLines.map((l) => {
       const pair = pairs.find((p) => p.line.id === l.id);
@@ -946,9 +965,12 @@ export class CommercialProposalService {
       const volumeBefore = volumeM3FromOrderSnapshot(l.snapshot);
       const weight = patch.weightKg ?? weightFromSnapshot(mergedSnap);
       const volume = patch.volumeM3 ?? volumeM3FromOrderSnapshot(mergedSnap);
+      const exwMarkupPct = l.productVariantId
+        ? markupByVariant.get(l.productVariantId) ?? 0
+        : 0;
       const price =
         patch.unitPrice != null && Number.isFinite(patch.unitPrice) && patch.unitPrice >= 0
-          ? this.cnyToRubForImport(calcIn, patch.unitPrice, weight, volume, label)
+          ? this.cnyToRubForImport(calcIn, patch.unitPrice, weight, volume, label, exwMarkupPct)
           : l.offerUnitPrice;
 
       const fields: PiExcelLineChange['fields'] = [];
@@ -960,6 +982,7 @@ export class CommercialProposalService {
           l.offerUnitPrice,
           weightBefore,
           volumeBefore,
+          exwMarkupPct,
         );
         pushFieldChange(fields, 'unitPriceCny', beforeCny, patch.unitPrice);
         if (price !== l.offerUnitPrice) {

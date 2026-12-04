@@ -947,12 +947,14 @@ export class OrdersService {
     productId: string,
     productVariantId: string | null,
     snapshot: Record<string, unknown> | null,
+    market?: string | null,
   ): Promise<number> {
     return this.tierPricing.resolveOrderLineUnitPriceRub(
       userId,
       productId,
       productVariantId,
       snapshot,
+      market,
     );
   }
 
@@ -1060,7 +1062,13 @@ export class OrdersService {
     await this.validateProductLine(dto.productId, dto.productVariantId);
     const snapshot = (dto.snapshot ?? {}) as Record<string, unknown>;
     const variantId = dto.productVariantId?.trim() || null;
-    const unitRub = await this.resolveUnitPriceRub(userId, dto.productId, variantId, snapshot);
+    const unitRub = await this.resolveUnitPriceRub(
+      userId,
+      dto.productId,
+      variantId,
+      snapshot,
+      dto.market,
+    );
     const order = await this.findOrCreateDraftOrder(userId);
     const maxSort = await this.prisma.orderItem.aggregate({
       where: { orderId: order.id },

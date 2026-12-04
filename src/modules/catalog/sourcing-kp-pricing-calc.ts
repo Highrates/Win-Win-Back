@@ -28,7 +28,7 @@ export type ReverseRetailToCnyFromProfileResult =
 
 export function forwardRetailFromProfileCalc(
   calcIn: PricingProfileCalcInput,
-  dto: { costPriceCny: number; weightKg: number; volumeM3: number },
+  dto: { costPriceCny: number; weightKg: number; volumeM3: number; exwMarkupPct?: number | null },
 ): ForwardRetailFromProfileResult {
   const { costPriceCny, weightKg, volumeM3 } = dto;
   if (
@@ -43,6 +43,7 @@ export function forwardRetailFromProfileCalc(
   }
   const { retailRub, mskRub, shareS } = calcMskAndRetailRub(calcIn, {
     costPriceCny,
+    exwMarkupPct: dto.exwMarkupPct,
     grossWeightKg: weightKg,
     volumeM3,
   });
@@ -51,7 +52,7 @@ export function forwardRetailFromProfileCalc(
 
 export function reverseRetailToCnyFromProfileCalc(
   calcIn: PricingProfileCalcInput,
-  dto: { retailRub: number; weightKg?: number; volumeM3?: number },
+  dto: { retailRub: number; weightKg?: number; volumeM3?: number; exwMarkupPct?: number | null },
 ): ReverseRetailToCnyFromProfileResult {
   const weightKg = dto.weightKg ?? TYPICAL_SOURCING_WEIGHT_KG;
   const volumeM3 = dto.volumeM3 ?? TYPICAL_SOURCING_VOLUME_M3;
@@ -68,6 +69,7 @@ export function reverseRetailToCnyFromProfileCalc(
 
   const reverseAtTypical = calcCnyFromRetailRub(calcIn, dto.retailRub, {
     costPriceCny: 1,
+    exwMarkupPct: dto.exwMarkupPct,
     grossWeightKg: TYPICAL_SOURCING_WEIGHT_KG,
     volumeM3: TYPICAL_SOURCING_VOLUME_M3,
   });
@@ -81,6 +83,7 @@ export function reverseRetailToCnyFromProfileCalc(
   const costPriceCny = reverseAtTypical.costPriceCny;
   const forwardAtDims = calcMskAndRetailRub(calcIn, {
     costPriceCny,
+    exwMarkupPct: dto.exwMarkupPct,
     grossWeightKg: weightKg,
     volumeM3,
   });
@@ -104,6 +107,7 @@ export type SourcingKpForwardLineInput = {
   costPriceCny: number;
   weightKg: number;
   volumeM3: number;
+  exwMarkupPct?: number | null;
 };
 
 export function batchForwardRetailFromProfileCalc(

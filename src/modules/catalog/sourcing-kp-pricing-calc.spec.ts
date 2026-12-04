@@ -91,6 +91,37 @@ describe('budget → reverse → forward (сквозной calc)', () => {
   });
 });
 
+describe('наценка себес в КП', () => {
+  it('reverse и forward с одной наценкой сходятся с бюджетом', () => {
+    const budget = 80_000;
+    const reverse = reverseRetailToCnyFromProfileCalc(sampleProfile, {
+      retailRub: budget,
+      exwMarkupPct: 20,
+    });
+    expect(reverse.ok).toBe(true);
+    if (!reverse.ok) return;
+
+    const forward = forwardRetailFromProfileCalc(sampleProfile, {
+      costPriceCny: reverse.costPriceCny,
+      weightKg: TYPICAL_SOURCING_WEIGHT_KG,
+      volumeM3: TYPICAL_SOURCING_VOLUME_M3,
+      exwMarkupPct: 20,
+    });
+    expect(forward.ok).toBe(true);
+    if (!forward.ok) return;
+    expect(forward.retailRub).toBeCloseTo(budget, -2);
+
+    const withoutMarkup = forwardRetailFromProfileCalc(sampleProfile, {
+      costPriceCny: reverse.costPriceCny,
+      weightKg: TYPICAL_SOURCING_WEIGHT_KG,
+      volumeM3: TYPICAL_SOURCING_VOLUME_M3,
+    });
+    expect(withoutMarkup.ok).toBe(true);
+    if (!withoutMarkup.ok) return;
+    expect(forward.retailRub).toBeGreaterThan(withoutMarkup.retailRub);
+  });
+});
+
 describe('Excel PI: rub→cny→rub at fixed dims (no typical)', () => {
   it('identity ±tolerance on explicit weight/volume', () => {
     const retailRub = 48_750;

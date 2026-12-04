@@ -1,6 +1,8 @@
 /**
- * Расчёт по docs/ценообразование.md: доля контейнера, себестоимость МСК, цена с наценкой.
+ * Расчёт по docs/ценообразование.md: доля контейнера, себестоимость склада назначения, цена с наценкой DDP.
+ * База товара — EXW (себес в юанях плюс наценка себес), не голая закупка.
  */
+import { exwYuan } from './pricing-markets';
 
 export type PricingProfileCalcInput = {
   containerType: string;
@@ -26,6 +28,8 @@ export type ProductPricingCalcInput = {
   costPriceCny: number;
   grossWeightKg: number;
   volumeM3: number;
+  /** Наценка на себес, %. В таможенную базу входит EXW, не голый себес. */
+  exwMarkupPct?: number | null;
 };
 
 /** Типовые габариты — единый контракт в @win-win/sourcing-request. */
@@ -99,7 +103,7 @@ export function calcMskAndRetailRub(
   const Lex = profile.extraLogisticsRub;
 
   const Dsp = Lsp * Ru * S;
-  const PcnyRub = cny * Rc;
+  const PcnyRub = exwYuan(cny, product.exwMarkupPct) * Rc;
   const Btransfer = PcnyRub + Dsp;
   const k = profile.transferCommissionPct / 100;
   const K = Btransfer * k;
@@ -131,6 +135,7 @@ export function calcMskAndRetailRub(
 
 /**
  * Обратный расчёт закупочной цены ¥ из розничного бюджета (₽/ед.) по той же формуле, что calcMskAndRetailRub.
+ * Наценка себес уменьшает искомый юань: в прямом расчёте в таможню входит EXW, не голый себес.
  * Требует допущений по весу и объёму — в заявке на подбор их обычно нет.
  */
 export function calcCnyFromRetailRub(
@@ -160,7 +165,8 @@ export function calcCnyFromRetailRub(
   const mult = (1 + k) + d + (1 + k) * nv;
   const fixedPart = Dsp * mult + m * dm * Re + (profile.fobUsd * Ru + profile.portMskRub + profile.extraLogisticsRub + profile.agentRub) * S;
 
-  const denom = Rc * mult;
+  const goodsFactor = exwYuan(1, product.exwMarkupPct);
+  const denom = Rc * goodsFactor * mult;
   if (denom <= 0) return { ok: false, reason: 'INVALID_INPUT' };
 
   const cnyRaw = (targetMsk - fixedPart) / denom;
@@ -169,7 +175,12 @@ export function calcCnyFromRetailRub(
   }
 
   const costPriceCny = Math.round(cnyRaw);
-  const forward = calcMskAndRetailRub(profile, { costPriceCny, grossWeightKg: m, volumeM3: v });
+  const forward = calcMskAndRetailRub(profile, {
+    costPriceCny,
+    grossWeightKg: m,
+    volumeM3: v,
+    exwMarkupPct: product.exwMarkupPct,
+  });
 
   return {
     ok: true,

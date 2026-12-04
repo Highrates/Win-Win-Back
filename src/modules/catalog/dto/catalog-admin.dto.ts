@@ -626,6 +626,37 @@ export class CreateProductVariantAdminDto {
   @ValidateNested({ each: true })
   @Type(() => VariantElementSelectionDto)
   selections?: VariantElementSelectionDto[];
+
+  @IsOptional()
+  @IsString()
+  @IsIn(['manual', 'formula'])
+  priceMode?: 'manual' | 'formula';
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  price?: number | null;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  costPriceCny?: number | null;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  exwMarkupPct?: number | null;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  weightKg?: number | null;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  volumeLiters?: number | null;
 }
 
 /** PATCH варианта — все бизнес-поля. */
@@ -742,6 +773,12 @@ export class UpdateProductVariantAdminDto {
   @IsNumber()
   @Min(0)
   costPriceCny?: number | null;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  exwMarkupPct?: number | null;
 
   @IsOptional()
   @IsString()

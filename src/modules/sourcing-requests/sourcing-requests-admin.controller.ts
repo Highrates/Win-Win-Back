@@ -41,6 +41,7 @@ export class SourcingRequestsAdminController {
     @Query('status') status?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @Query('productId') productId?: string,
   ) {
     return this.sourcing.findManyForAdmin(
       parseSourcingListPage(pageRaw),
@@ -53,6 +54,7 @@ export class SourcingRequestsAdminController {
         from: from?.trim() || undefined,
         to: to?.trim() || undefined,
         status: status?.trim() || undefined,
+        productId: productId?.trim() || undefined,
       },
     );
   }
