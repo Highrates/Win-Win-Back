@@ -25,13 +25,20 @@ export class UpsertPricingProfileAdminDto {
   @IsIn(['RU', 'UZ', 'KZ', 'BY'])
   market?: 'RU' | 'UZ' | 'KZ' | 'BY';
 
+  /** EXW / FCA — короткая форма; DDP — полная. После создания не меняется. */
+  @IsOptional()
+  @IsIn(['EXW', 'FCA', 'DDP'])
+  incoterm?: 'EXW' | 'FCA' | 'DDP';
+
   @IsOptional()
   @IsBoolean()
   setAsPrimary?: boolean;
 
+  /** Для EXW/FCA необязателен — сервис подставит «40». */
+  @IsOptional()
   @IsString()
   @IsIn(['40', '20'])
-  containerType!: string;
+  containerType?: string;
 
   @IsOptional()
   @Type(() => Number)
@@ -60,25 +67,29 @@ export class UpsertPricingProfileAdminDto {
   @Min(0)
   eurRate!: number;
 
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
-  transferCommissionPct!: number;
+  transferCommissionPct?: number;
 
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
-  customsAdValoremPct!: number;
+  customsAdValoremPct?: number;
 
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
-  customsWeightPct!: number;
+  customsWeightPct?: number;
 
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
-  vatPct!: number;
+  vatPct?: number;
 
   @Type(() => Number)
   @IsNumber()
@@ -86,30 +97,35 @@ export class UpsertPricingProfileAdminDto {
   @Max(1000)
   markupPct!: number;
 
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
-  agentRub!: number;
+  agentRub?: number;
 
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
-  warehousePortUsd!: number;
+  warehousePortUsd?: number;
 
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
-  fobUsd!: number;
+  fobUsd?: number;
 
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
-  portMskRub!: number;
+  portMskRub?: number;
 
+  @IsOptional()
   @Type(() => Number)
   @IsNumber()
   @Min(0)
-  extraLogisticsRub!: number;
+  extraLogisticsRub?: number;
 
   @IsArray()
   @ArrayMinSize(1)

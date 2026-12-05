@@ -40,8 +40,9 @@ export class BrandsController {
     @Headers('authorization') authorization: string | undefined,
     @Param('slug') slug: string,
     @Query('categoryId') categoryId?: string,
+    @Query('market') market?: string,
   ) {
     const userId = userIdFromBearerHeader(this.jwtService, authorization);
-    return this.brandsService.findBySlug(slug, userId, categoryId);
+    return this.brandsService.findBySlug(slug, userId, categoryId, market);
   }
 }

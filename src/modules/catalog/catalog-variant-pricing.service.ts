@@ -9,7 +9,6 @@ export type VariantPricingInput = {
   price?: number | null;
   priceMode?: 'manual' | 'formula';
   costPriceCny?: number | null;
-  exwMarkupPct?: number | null;
   weightKg?: number | null;
   volumeLiters?: number | null;
 };
@@ -105,16 +104,27 @@ export class CatalogVariantPricingService {
       throw new BadRequestException('Укажите объём брутто (м³) для расчёта по формуле');
     }
 
-    const profile = await this.pricingAdmin.findProfileForCategoryIds(categoryIdsForMatch);
+    const profile = await this.pricingAdmin.findProfileForCategoryIds(
+      categoryIdsForMatch,
+      'RU',
+      'DDP',
+    );
     if (!profile) {
       throw new BadRequestException(
         'Нет профиля ценообразования для категорий этого товара. Создайте профиль в Настройки → Ценообразование.',
       );
     }
 
+    const exwProfile = await this.pricingAdmin.findProfileForCategoryIds(
+      categoryIdsForMatch,
+      'RU',
+      'EXW',
+    );
+    const exwMarkupPct = exwProfile?.markupPct?.toNumber() ?? 0;
+
     const { retailRub } = calcMskAndRetailRub(this.prismaPricingProfileToCalc(profile), {
       costPriceCny: cny,
-      exwMarkupPct: dto.exwMarkupPct,
+      exwMarkupPct,
       grossWeightKg: wkg,
       volumeM3: vm3,
     });
@@ -133,7 +143,6 @@ export class CatalogVariantPricingService {
         id: true,
         productId: true,
         costPriceCny: true,
-        exwMarkupPct: true,
         weightKg: true,
         volumeLiters: true,
         product: {
@@ -166,11 +175,16 @@ export class CatalogVariantPricingService {
         v.product.categoryId,
         ...v.product.productCategories.map((c) => c.categoryId),
       ];
-      const profile = await this.pricingAdmin.findProfileForCategoryIds(categoryIds);
+      const profile = await this.pricingAdmin.findProfileForCategoryIds(categoryIds, 'RU', 'DDP');
       if (!profile) continue;
+      const exwProfile = await this.pricingAdmin.findProfileForCategoryIds(
+        categoryIds,
+        'RU',
+        'EXW',
+      );
       const { retailRub } = calcMskAndRetailRub(this.prismaPricingProfileToCalc(profile), {
         costPriceCny: cny,
-        exwMarkupPct: v.exwMarkupPct?.toNumber(),
+        exwMarkupPct: exwProfile?.markupPct?.toNumber() ?? 0,
         grossWeightKg: wkg,
         volumeM3: vm3,
       });

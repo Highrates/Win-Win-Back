@@ -1,10 +1,10 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { exwYuan } from '../catalog/pricing-markets';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { enrichProductsWithLikedByMe } from '../../common/utils/enrich-products-liked-by-me';
 import { collectCategoryAndDescendantIds } from '../catalog/category-scope';
 import { CatalogService } from '../catalog/catalog.service';
+import { CatalogTierPricingService } from '../catalog/catalog-tier-pricing.service';
 import {
   buildCasePublicDto,
   buildProductSummaryMapForCases,
@@ -15,6 +15,7 @@ export class BrandsService {
   constructor(
     private prisma: PrismaService,
     private catalog: CatalogService,
+    private tierPricing: CatalogTierPricingService,
   ) {}
 
   private async categoryScopeIds(categoryId: string): Promise<string[]> {
@@ -50,7 +51,7 @@ export class BrandsService {
     });
   }
 
-  async findBySlug(slug: string, userId?: string, categoryId?: string) {
+  async findBySlug(slug: string, userId?: string, categoryId?: string, market?: string) {
     const scope = categoryId?.trim() ? await this.categoryScopeIds(categoryId) : [];
     const productWhere: Prisma.ProductWhereInput = { isActive: true };
     if (scope.length) {
@@ -78,7 +79,6 @@ export class BrandsService {
                 price: true,
                 currency: true,
                 costPriceCny: true,
-                exwMarkupPct: true,
                 widthMm: true,
                 heightMm: true,
                 model3dUrl: true,
@@ -116,13 +116,6 @@ export class BrandsService {
           if (m?.id && m.name) materialById.set(m.id, m.name);
         }
       }
-      const exwValues = p.variants
-        .map((v) => {
-          const cost = v.costPriceCny?.toNumber();
-          if (cost == null || !Number.isFinite(cost) || cost <= 0) return null;
-          return exwYuan(cost, v.exwMarkupPct?.toNumber());
-        })
-        .filter((n): n is number => n != null && n > 0);
       const widths = p.variants.map((v) => v.widthMm).filter((n): n is number => n != null);
       const heights = p.variants.map((v) => v.heightMm).filter((n): n is number => n != null);
       return {
@@ -133,7 +126,7 @@ export class BrandsService {
         variantId: dv?.id ?? null,
         price: dv?.price ?? null,
         currency: dv?.currency ?? 'RUB',
-        exwCnyMin: exwValues.length ? Math.min(...exwValues) : null,
+        exwCnyMin: null as number | null,
         images,
         categoryId: p.categoryId,
         brandId: p.brandId ?? row.id,
@@ -151,7 +144,12 @@ export class BrandsService {
       };
     });
 
-    const productsWithLikes = await enrichProductsWithLikedByMe(this.prisma, products, userId);
+    const productsWithExw = await this.tierPricing.attachExwCnyMin(products, market);
+    const productsWithLikes = await enrichProductsWithLikedByMe(
+      this.prisma,
+      productsWithExw,
+      userId,
+    );
     const casesCount = await this.prisma.case.count({
       where: { brandId: row.id, isPublished: true },
     });

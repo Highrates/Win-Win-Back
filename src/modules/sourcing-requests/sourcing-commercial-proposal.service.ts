@@ -80,7 +80,6 @@ const KP_LINES_INCLUDE = {
 const REQUEST_FOR_KP_INIT_SELECT = {
   id: true,
   title: true,
-  variant: { select: { exwMarkupPct: true } },
   items: {
     orderBy: [{ sortOrder: 'asc' as const }, { id: 'asc' as const }],
     select: {
@@ -209,13 +208,18 @@ export class SourcingCommercialProposalService {
     return ctx;
   }
 
-  private buildLineCreatesFromRequestItems(
+  private async defaultExwMarkupPct(): Promise<number> {
+    const profile = await this.pricingAdmin.findDefaultProfile('RU', 'EXW');
+    return markupPct(profile?.markupPct);
+  }
+
+  private async buildLineCreatesFromRequestItems(
     request: RequestForKpInit,
     calcIn: PricingProfileCalcInput,
-  ): Prisma.SourcingCommercialProposalLineCreateWithoutProposalInput[] {
+  ): Promise<Prisma.SourcingCommercialProposalLineCreateWithoutProposalInput[]> {
     const productCount = request.items.length;
     const lines: Prisma.SourcingCommercialProposalLineCreateWithoutProposalInput[] = [];
-    const exwMarkupPct = markupPct(request.variant?.exwMarkupPct);
+    const exwMarkupPct = await this.defaultExwMarkupPct();
 
     for (let i = 0; i < request.items.length; i++) {
       const item = request.items[i]!;
@@ -275,7 +279,7 @@ export class SourcingCommercialProposalService {
   ) {
     const request = await this.loadRequestForKpInit(sourcingRequestId);
     const calcCtx = await this.requireDefaultProfileCalcContext();
-    const lineCreates = this.buildLineCreatesFromRequestItems(request, calcCtx.calcIn);
+    const lineCreates = await this.buildLineCreatesFromRequestItems(request, calcCtx.calcIn);
     if (lineCreates.length === 0) return null;
 
     return this.prisma.sourcingCommercialProposal.update({
@@ -464,7 +468,7 @@ export class SourcingCommercialProposalService {
 
     const request = await this.loadRequestForKpInit(sourcingRequestId);
     const calcCtx = await this.requireDefaultProfileCalcContext();
-    const lineCreates = this.buildLineCreatesFromRequestItems(request, calcCtx.calcIn);
+    const lineCreates = await this.buildLineCreatesFromRequestItems(request, calcCtx.calcIn);
 
     const created = await this.prisma.sourcingCommercialProposal.create({
       data: {
@@ -745,7 +749,7 @@ export class SourcingCommercialProposalService {
     if (opts.dryRun) {
       const request = await this.loadRequestForKpInit(sourcingRequestId);
       const calcCtx = await this.requireDefaultProfileCalcContext();
-      const creates = this.buildLineCreatesFromRequestItems(request, calcCtx.calcIn);
+      const creates = await this.buildLineCreatesFromRequestItems(request, calcCtx.calcIn);
       // Empty request is OK — Excel may supply all lines as new unmatched adds.
       return {
         lines: creates.map((l, i) => {

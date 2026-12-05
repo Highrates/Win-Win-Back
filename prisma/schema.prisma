@@ -710,10 +710,12 @@ model PricingProfile {
   id     String @id @default(cuid())
   /// RU — склад в Москве. Остальные страны считают DDP в своей валюте.
   market PricingMarket @default(RU)
+  /// EXW / FCA — курсы и наценка; DDP — полная логистика до склада.
+  incoterm PricingIncoterm @default(DDP)
   name   String @default("")
   /// Порядок в списке админки
   sortOrder Int @default(0)
-  /// Ровно один профиль с isDefault=true — для пользователей без группы (стандартные цены).
+  /// Один isDefault на пару (market, incoterm) — для пользователей без группы.
   isDefault Boolean @default(false)
   /// "40" | "20" — тип контейнера для расчёта доли
   containerType String
@@ -729,6 +731,7 @@ model PricingProfile {
   customsAdValoremPct   Decimal @db.Decimal(10, 4)
   customsWeightPct      Decimal @db.Decimal(10, 4)
   vatPct                Decimal @db.Decimal(10, 4)
+  /// DDP: наценка на складскую себестоимость. EXW/FCA: наценка на закупочный ¥.
   markupPct             Decimal @db.Decimal(10, 4)
   agentRub              Decimal @db.Decimal(14, 2)
 
@@ -742,6 +745,9 @@ model PricingProfile {
 
   categories PricingProfileCategory[]
   userGroups UserGroup[]
+
+  /// Lookup по стране+Incoterm. Partial unique isDefault — только в SQL (PricingProfile_market_incoterm_default_idx).
+  @@index([market, incoterm])
 }
 
 model PricingProfileCategory {
@@ -765,6 +771,13 @@ enum PricingMarket {
   UZ
   KZ
   BY
+}
+
+/// Условие поставки профиля ценообразования.
+enum PricingIncoterm {
+  EXW
+  FCA
+  DDP
 }
 
 /// Дополнительные категории товара (основная — всегда Product.categoryId).
@@ -948,8 +961,6 @@ model ProductVariant {
   netWeightKg     Decimal? @db.Decimal(12, 4)
   priceMode      ProductPriceMode @default(MANUAL)
   costPriceCny   Decimal? @db.Decimal(14, 4)
-  /// Наценка на себес для EXW, %. 0 — EXW равен закупочной цене в юанях.
-  exwMarkupPct   Decimal  @default(0) @db.Decimal(10, 4)
   price          Decimal  @db.Decimal(12, 2)
   currency       String   @default("RUB")
   /// 3D-модель (GLB и т.п.)

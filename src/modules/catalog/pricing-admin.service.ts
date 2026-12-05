@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, PricingIncoterm } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
   calcMskAndRetailRub,
@@ -18,9 +18,40 @@ import {
   type SourcingKpForwardLineInput,
 } from './sourcing-kp-pricing-calc';
 
+export type PricingIncotermCode = 'EXW' | 'FCA' | 'DDP';
+
+const PRICING_INCOTERMS: PricingIncotermCode[] = ['EXW', 'FCA', 'DDP'];
+
+/** Дефолты DDP-полей при создании короткого профиля EXW/FCA. */
+const SHORT_INCOTERM_DEFAULTS = {
+  containerType: '40',
+  transferCommissionPct: 4,
+  customsAdValoremPct: 10,
+  customsWeightPct: 8,
+  vatPct: 22,
+  agentRub: 50000,
+  warehousePortUsd: 950,
+  fobUsd: 4000,
+  portMskRub: 280000,
+  extraLogisticsRub: 141000,
+} as const;
+
+export function parsePricingIncoterm(raw: string | null | undefined): PricingIncotermCode {
+  const s = String(raw ?? '')
+    .trim()
+    .toUpperCase();
+  if ((PRICING_INCOTERMS as string[]).includes(s)) return s as PricingIncotermCode;
+  return 'DDP';
+}
+
+export function isShortIncoterm(incoterm: PricingIncotermCode): boolean {
+  return incoterm === 'EXW' || incoterm === 'FCA';
+}
+
 export type PricingProfileAdminRow = {
   id: string;
   market: PricingMarketCode;
+  incoterm: PricingIncotermCode;
   name: string;
   sortOrder: number;
   isDefault: boolean;
@@ -47,20 +78,21 @@ export type PricingProfileAdminRow = {
 export type UpsertPricingProfileDto = {
   name?: string;
   market?: string;
-  containerType: string;
+  incoterm?: string;
+  containerType?: string;
   cnyRate: number;
   usdRate: number;
   eurRate: number;
-  transferCommissionPct: number;
-  customsAdValoremPct: number;
-  customsWeightPct: number;
-  vatPct: number;
+  transferCommissionPct?: number;
+  customsAdValoremPct?: number;
+  customsWeightPct?: number;
+  vatPct?: number;
   markupPct: number;
-  agentRub: number;
-  warehousePortUsd: number;
-  fobUsd: number;
-  portMskRub: number;
-  extraLogisticsRub: number;
+  agentRub?: number;
+  warehousePortUsd?: number;
+  fobUsd?: number;
+  portMskRub?: number;
+  extraLogisticsRub?: number;
   containerMaxWeightKg?: number | null;
   containerMaxVolumeM3?: number | null;
   categoryIds: string[];
@@ -77,6 +109,7 @@ function d(n: number): Prisma.Decimal {
 function rowToAdmin(p: {
   id: string;
   market: PricingMarketCode | string;
+  incoterm: PricingIncoterm | string;
   name: string;
   sortOrder: number;
   isDefault: boolean;
@@ -102,6 +135,7 @@ function rowToAdmin(p: {
   return {
     id: p.id,
     market: parsePricingMarket(String(p.market)),
+    incoterm: parsePricingIncoterm(String(p.incoterm)),
     name: p.name,
     sortOrder: p.sortOrder,
     isDefault: p.isDefault,
@@ -140,36 +174,41 @@ export class PricingAdminService {
 
   async createProfile(dto: UpsertPricingProfileDto): Promise<PricingProfileAdminRow> {
     await this.assertCategoriesExist(dto.categoryIds);
-    this.assertContainer(dto.containerType);
+    const incoterm = parsePricingIncoterm(dto.incoterm);
+    const normalized = this.normalizeUpsertFields(incoterm, dto);
+    this.assertContainer(normalized.containerType);
 
-    const cmw = this.normOptionalContainerMax(dto.containerMaxWeightKg);
-    const cmv = this.normOptionalContainerMax(dto.containerMaxVolumeM3);
+    const cmw = this.normOptionalContainerMax(normalized.containerMaxWeightKg);
+    const cmv = this.normOptionalContainerMax(normalized.containerMaxVolumeM3);
     this.assertContainerPair(cmw, cmv);
 
     const market = parsePricingMarket(dto.market);
-    const existingCount = await this.prisma.pricingProfile.count({ where: { market } });
+    const existingCount = await this.prisma.pricingProfile.count({
+      where: { market, incoterm },
+    });
     const created = await this.prisma.pricingProfile.create({
       data: {
         market,
+        incoterm,
         name: (dto.name ?? '').trim(),
         sortOrder: 0,
         isDefault: existingCount === 0,
-        containerType: dto.containerType.trim(),
+        containerType: normalized.containerType.trim(),
         containerMaxWeightKg: cmw,
         containerMaxVolumeM3: cmv,
-        cnyRate: d(dto.cnyRate),
-        usdRate: d(dto.usdRate),
-        eurRate: d(dto.eurRate),
-        transferCommissionPct: d(dto.transferCommissionPct),
-        customsAdValoremPct: d(dto.customsAdValoremPct),
-        customsWeightPct: d(dto.customsWeightPct),
-        vatPct: d(dto.vatPct),
-        markupPct: d(dto.markupPct),
-        agentRub: d(dto.agentRub),
-        warehousePortUsd: d(dto.warehousePortUsd),
-        fobUsd: d(dto.fobUsd),
-        portMskRub: d(dto.portMskRub),
-        extraLogisticsRub: d(dto.extraLogisticsRub),
+        cnyRate: d(normalized.cnyRate),
+        usdRate: d(normalized.usdRate),
+        eurRate: d(normalized.eurRate),
+        transferCommissionPct: d(normalized.transferCommissionPct),
+        customsAdValoremPct: d(normalized.customsAdValoremPct),
+        customsWeightPct: d(normalized.customsWeightPct),
+        vatPct: d(normalized.vatPct),
+        markupPct: d(normalized.markupPct),
+        agentRub: d(normalized.agentRub),
+        warehousePortUsd: d(normalized.warehousePortUsd),
+        fobUsd: d(normalized.fobUsd),
+        portMskRub: d(normalized.portMskRub),
+        extraLogisticsRub: d(normalized.extraLogisticsRub),
         categories: {
           create: dto.categoryIds.map((categoryId) => ({ categoryId })),
         },
@@ -190,27 +229,31 @@ export class PricingAdminService {
       await this.setPrimaryProfile(id);
     }
 
+    const incoterm = parsePricingIncoterm(String(existing.incoterm));
+    const short = isShortIncoterm(incoterm);
     const categoryIds = dto.categoryIds ?? existing.categories.map((c) => c.categoryId);
-    const containerType = dto.containerType ?? existing.containerType;
+    const containerType = short
+      ? existing.containerType
+      : (dto.containerType ?? existing.containerType);
     const hasFieldPatch =
       dto.categoryIds !== undefined ||
-      dto.containerType !== undefined ||
+      (!short && dto.containerType !== undefined) ||
       dto.name !== undefined ||
       dto.cnyRate !== undefined ||
       dto.usdRate !== undefined ||
       dto.eurRate !== undefined ||
-      dto.transferCommissionPct !== undefined ||
-      dto.customsAdValoremPct !== undefined ||
-      dto.customsWeightPct !== undefined ||
-      dto.vatPct !== undefined ||
+      (!short && dto.transferCommissionPct !== undefined) ||
+      (!short && dto.customsAdValoremPct !== undefined) ||
+      (!short && dto.customsWeightPct !== undefined) ||
+      (!short && dto.vatPct !== undefined) ||
       dto.markupPct !== undefined ||
-      dto.agentRub !== undefined ||
-      dto.warehousePortUsd !== undefined ||
-      dto.fobUsd !== undefined ||
-      dto.portMskRub !== undefined ||
-      dto.extraLogisticsRub !== undefined ||
-      dto.containerMaxWeightKg !== undefined ||
-      dto.containerMaxVolumeM3 !== undefined;
+      (!short && dto.agentRub !== undefined) ||
+      (!short && dto.warehousePortUsd !== undefined) ||
+      (!short && dto.fobUsd !== undefined) ||
+      (!short && dto.portMskRub !== undefined) ||
+      (!short && dto.extraLogisticsRub !== undefined) ||
+      (!short && dto.containerMaxWeightKg !== undefined) ||
+      (!short && dto.containerMaxVolumeM3 !== undefined);
 
     if (!hasFieldPatch) {
       const refreshed = await this.prisma.pricingProfile.findUnique({
@@ -223,12 +266,14 @@ export class PricingAdminService {
     await this.assertCategoriesExist(categoryIds);
     this.assertContainer(containerType);
 
-    const cmw =
-      dto.containerMaxWeightKg !== undefined
+    const cmw = short
+      ? existing.containerMaxWeightKg
+      : dto.containerMaxWeightKg !== undefined
         ? this.normOptionalContainerMax(dto.containerMaxWeightKg)
         : existing.containerMaxWeightKg;
-    const cmv =
-      dto.containerMaxVolumeM3 !== undefined
+    const cmv = short
+      ? existing.containerMaxVolumeM3
+      : dto.containerMaxVolumeM3 !== undefined
         ? this.normOptionalContainerMax(dto.containerMaxVolumeM3)
         : existing.containerMaxVolumeM3;
     this.assertContainerPair(cmw, cmv);
@@ -247,24 +292,24 @@ export class PricingAdminService {
         ...(dto.cnyRate !== undefined ? { cnyRate: d(dto.cnyRate) } : {}),
         ...(dto.usdRate !== undefined ? { usdRate: d(dto.usdRate) } : {}),
         ...(dto.eurRate !== undefined ? { eurRate: d(dto.eurRate) } : {}),
-        ...(dto.transferCommissionPct !== undefined
+        ...(!short && dto.transferCommissionPct !== undefined
           ? { transferCommissionPct: d(dto.transferCommissionPct) }
           : {}),
-        ...(dto.customsAdValoremPct !== undefined
+        ...(!short && dto.customsAdValoremPct !== undefined
           ? { customsAdValoremPct: d(dto.customsAdValoremPct) }
           : {}),
-        ...(dto.customsWeightPct !== undefined
+        ...(!short && dto.customsWeightPct !== undefined
           ? { customsWeightPct: d(dto.customsWeightPct) }
           : {}),
-        ...(dto.vatPct !== undefined ? { vatPct: d(dto.vatPct) } : {}),
+        ...(!short && dto.vatPct !== undefined ? { vatPct: d(dto.vatPct) } : {}),
         ...(dto.markupPct !== undefined ? { markupPct: d(dto.markupPct) } : {}),
-        ...(dto.agentRub !== undefined ? { agentRub: d(dto.agentRub) } : {}),
-        ...(dto.warehousePortUsd !== undefined
+        ...(!short && dto.agentRub !== undefined ? { agentRub: d(dto.agentRub) } : {}),
+        ...(!short && dto.warehousePortUsd !== undefined
           ? { warehousePortUsd: d(dto.warehousePortUsd) }
           : {}),
-        ...(dto.fobUsd !== undefined ? { fobUsd: d(dto.fobUsd) } : {}),
-        ...(dto.portMskRub !== undefined ? { portMskRub: d(dto.portMskRub) } : {}),
-        ...(dto.extraLogisticsRub !== undefined
+        ...(!short && dto.fobUsd !== undefined ? { fobUsd: d(dto.fobUsd) } : {}),
+        ...(!short && dto.portMskRub !== undefined ? { portMskRub: d(dto.portMskRub) } : {}),
+        ...(!short && dto.extraLogisticsRub !== undefined
           ? { extraLogisticsRub: d(dto.extraLogisticsRub) }
           : {}),
         ...(dto.categoryIds !== undefined
@@ -280,13 +325,24 @@ export class PricingAdminService {
     return rowToAdmin(updated);
   }
 
-  async deleteProfile(id: string): Promise<void> {
+  async deleteProfile(id: string): Promise<{
+    id: string;
+    name: string;
+    market: PricingMarketCode;
+    incoterm: PricingIncotermCode;
+  }> {
     const existing = await this.prisma.pricingProfile.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Профиль не найден');
     if (existing.isDefault) {
       throw new BadRequestException('Нельзя удалить основной профиль');
     }
     await this.prisma.pricingProfile.delete({ where: { id } });
+    return {
+      id: existing.id,
+      name: existing.name,
+      market: parsePricingMarket(String(existing.market)),
+      incoterm: parsePricingIncoterm(String(existing.incoterm)),
+    };
   }
 
   private async setPrimaryProfile(id: string): Promise<void> {
@@ -294,7 +350,11 @@ export class PricingAdminService {
     if (!existing) throw new NotFoundException('Профиль не найден');
     await this.prisma.$transaction([
       this.prisma.pricingProfile.updateMany({
-        where: { isDefault: true, market: existing.market },
+        where: {
+          isDefault: true,
+          market: existing.market,
+          incoterm: existing.incoterm,
+        },
         data: { isDefault: false },
       }),
       this.prisma.pricingProfile.update({
@@ -344,15 +404,22 @@ export class PricingAdminService {
     return this.profileEntityToCalc(row);
   }
 
-  /** Курсы EXW и подписи стран для витрины. Курс — из основного профиля страны. */
+  /**
+   * Курсы EXW и подписи стран для витрины.
+   * Курс — из основного EXW-профиля страны, иначе FCA, иначе DDP.
+   * hasFca — есть основной FCA-профиль (подпись под стрелкой на витрине).
+   */
   async listPublicMarkets() {
     const defaults = await this.prisma.pricingProfile.findMany({
       where: { isDefault: true },
-      select: { market: true, cnyRate: true },
+      select: { market: true, incoterm: true, cnyRate: true },
     });
     return PRICING_MARKETS.map((code) => {
       const meta = PRICING_MARKET_META[code];
-      const row = defaults.find((p) => p.market === code);
+      const exw = defaults.find((p) => p.market === code && p.incoterm === 'EXW');
+      const fca = defaults.find((p) => p.market === code && p.incoterm === 'FCA');
+      const ddp = defaults.find((p) => p.market === code && p.incoterm === 'DDP');
+      const row = exw ?? fca ?? ddp;
       return {
         code,
         label: meta.label,
@@ -360,14 +427,21 @@ export class PricingAdminService {
         currency: meta.currency,
         destination: meta.destination,
         cnyRate: row ? row.cnyRate.toNumber() : null,
+        hasFca: Boolean(fca),
       };
     });
   }
 
-  /** Основной профиль страны. Подбор и сохранённая цена в ₽ остаются на РФ, если рынок не передан. */
-  async findDefaultProfile(market: PricingMarketCode = 'RU') {
+  /**
+   * Основной профиль страны и Incoterm.
+   * Подбор и сохранённая цена в ₽ остаются на РФ/DDP, если аргументы не переданы.
+   */
+  async findDefaultProfile(
+    market: PricingMarketCode = 'RU',
+    incoterm: PricingIncotermCode = 'DDP',
+  ) {
     return this.prisma.pricingProfile.findFirst({
-      where: { isDefault: true, market },
+      where: { isDefault: true, market, incoterm },
       orderBy: { updatedAt: 'desc' },
     });
   }
@@ -407,17 +481,34 @@ export class PricingAdminService {
     return reverseRetailToCnyFromProfileCalc(calcIn, dto);
   }
 
-  /** Профиль по пересечению категорий товара; при нескольких совпадениях — не основной (специфичный) первым. */
-  async findProfileForCategoryIds(categoryIds: string[], market: PricingMarketCode = 'RU') {
+  /**
+   * Профиль по пересечению категорий товара и Incoterm;
+   * при нескольких совпадениях — не основной (специфичный) первым.
+   * Нет пересечения (или категорий нет) — основной профиль `(market, incoterm)`.
+   */
+  async findProfileForCategoryIds(
+    categoryIds: string[],
+    market: PricingMarketCode = 'RU',
+    incoterm: PricingIncotermCode = 'DDP',
+  ) {
     const uniq = [...new Set(categoryIds.filter(Boolean))];
-    if (!uniq.length) return null;
+    const include = { categories: { select: { categoryId: true } } } as const;
+    if (uniq.length) {
+      const matched = await this.prisma.pricingProfile.findFirst({
+        where: {
+          market,
+          incoterm,
+          categories: { some: { categoryId: { in: uniq } } },
+        },
+        orderBy: [{ isDefault: 'asc' }, { sortOrder: 'asc' }],
+        include,
+      });
+      if (matched) return matched;
+    }
     return this.prisma.pricingProfile.findFirst({
-      where: {
-        market,
-        categories: { some: { categoryId: { in: uniq } } },
-      },
-      orderBy: [{ isDefault: 'asc' }, { sortOrder: 'asc' }],
-      include: { categories: { select: { categoryId: true } } },
+      where: { isDefault: true, market, incoterm },
+      orderBy: { updatedAt: 'desc' },
+      include,
     });
   }
 
@@ -444,15 +535,22 @@ export class PricingAdminService {
     ) {
       return { ok: false, error: 'INVALID_INPUT' };
     }
-    const profile = await this.findProfileForCategoryIds(categoryIds, market ?? 'RU');
+    const mkt = market ?? 'RU';
+    const profile = await this.findProfileForCategoryIds(categoryIds, mkt, 'DDP');
     if (!profile) return { ok: false, error: 'NO_PROFILE' };
+
+    let markup = exwMarkupPct;
+    if (markup == null || !Number.isFinite(markup)) {
+      const exwProfile = await this.findProfileForCategoryIds(categoryIds, mkt, 'EXW');
+      markup = exwProfile?.markupPct?.toNumber() ?? 0;
+    }
 
     const calcIn = this.profileEntityToCalc(profile);
     const { retailRub, mskRub } = calcMskAndRetailRub(calcIn, {
       costPriceCny,
       grossWeightKg: weightKg,
       volumeM3,
-      exwMarkupPct,
+      exwMarkupPct: markup,
     });
     return { ok: true, retailRub, mskRub };
   }
@@ -556,6 +654,75 @@ export class PricingAdminService {
       fobUsd: row.fobUsd.toNumber(),
       portMskRub: row.portMskRub.toNumber(),
       extraLogisticsRub: row.extraLogisticsRub.toNumber(),
+    };
+  }
+
+  private normalizeUpsertFields(
+    incoterm: PricingIncotermCode,
+    dto: UpsertPricingProfileDto,
+  ): {
+    containerType: string;
+    containerMaxWeightKg?: number | null;
+    containerMaxVolumeM3?: number | null;
+    cnyRate: number;
+    usdRate: number;
+    eurRate: number;
+    transferCommissionPct: number;
+    customsAdValoremPct: number;
+    customsWeightPct: number;
+    vatPct: number;
+    markupPct: number;
+    agentRub: number;
+    warehousePortUsd: number;
+    fobUsd: number;
+    portMskRub: number;
+    extraLogisticsRub: number;
+  } {
+    const requireNum = (value: number | undefined, label: string): number => {
+      if (value == null || !Number.isFinite(value) || value < 0) {
+        throw new BadRequestException(`Укажите ${label}`);
+      }
+      return value;
+    };
+
+    if (isShortIncoterm(incoterm)) {
+      return {
+        containerType: SHORT_INCOTERM_DEFAULTS.containerType,
+        containerMaxWeightKg: null,
+        containerMaxVolumeM3: null,
+        cnyRate: requireNum(dto.cnyRate, 'курс CNY'),
+        usdRate: requireNum(dto.usdRate, 'курс USD'),
+        eurRate: requireNum(dto.eurRate, 'курс EUR'),
+        transferCommissionPct: SHORT_INCOTERM_DEFAULTS.transferCommissionPct,
+        customsAdValoremPct: SHORT_INCOTERM_DEFAULTS.customsAdValoremPct,
+        customsWeightPct: SHORT_INCOTERM_DEFAULTS.customsWeightPct,
+        vatPct: SHORT_INCOTERM_DEFAULTS.vatPct,
+        markupPct: requireNum(dto.markupPct, 'наценку'),
+        agentRub: SHORT_INCOTERM_DEFAULTS.agentRub,
+        warehousePortUsd: SHORT_INCOTERM_DEFAULTS.warehousePortUsd,
+        fobUsd: SHORT_INCOTERM_DEFAULTS.fobUsd,
+        portMskRub: SHORT_INCOTERM_DEFAULTS.portMskRub,
+        extraLogisticsRub: SHORT_INCOTERM_DEFAULTS.extraLogisticsRub,
+      };
+    }
+
+    return {
+      containerType: String(dto.containerType ?? '').trim() || '40',
+      containerMaxWeightKg: dto.containerMaxWeightKg,
+      containerMaxVolumeM3: dto.containerMaxVolumeM3,
+      cnyRate: requireNum(dto.cnyRate, 'курс CNY'),
+      usdRate: requireNum(dto.usdRate, 'курс USD'),
+      eurRate: requireNum(dto.eurRate, 'курс EUR'),
+      transferCommissionPct: requireNum(dto.transferCommissionPct, 'комиссию перевода'),
+      customsAdValoremPct: requireNum(dto.customsAdValoremPct, 'адвалорную пошлину'),
+      customsWeightPct: requireNum(dto.customsWeightPct, 'пошлину по весу'),
+      vatPct: requireNum(dto.vatPct, 'НДС'),
+      markupPct: requireNum(dto.markupPct, 'наценку'),
+      agentRub: requireNum(dto.agentRub, 'агентские'),
+      warehousePortUsd: requireNum(dto.warehousePortUsd, 'склад у порта'),
+      fobUsd: requireNum(dto.fobUsd, 'FOB'),
+      portMskRub: requireNum(dto.portMskRub, 'порт → склад'),
+      extraLogisticsRub: requireNum(dto.extraLogisticsRub, 'доп. логистику'),
     };
   }
 

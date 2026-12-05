@@ -429,7 +429,7 @@ export class CatalogAdminController {
       entityId: row.id,
       path,
       httpMethod: 'POST',
-      metadata: { name: row.name, market: row.market },
+      metadata: { name: row.name, market: row.market, incoterm: row.incoterm },
     });
     return row;
   }
@@ -449,14 +449,14 @@ export class CatalogAdminController {
       entityId: row.id,
       path,
       httpMethod: 'PATCH',
-      metadata: { name: row.name, market: row.market },
+      metadata: { name: row.name, market: row.market, incoterm: row.incoterm },
     });
     return row;
   }
 
   @Delete('pricing-profiles/:id')
   async deletePricingProfile(@Param('id') id: string, @Req() req: Request) {
-    await this.pricingAdmin.deleteProfile(id);
+    const deleted = await this.pricingAdmin.deleteProfile(id);
     await this.catalogAdmin.recalculateAllFormulaProductPrices();
     const path = (req.originalUrl || req.url || '').split('?')[0];
     await this.audit.log({
@@ -465,6 +465,11 @@ export class CatalogAdminController {
       entityId: id,
       path,
       httpMethod: 'DELETE',
+      metadata: {
+        name: deleted.name,
+        market: deleted.market,
+        incoterm: deleted.incoterm,
+      },
     });
     return { ok: true };
   }

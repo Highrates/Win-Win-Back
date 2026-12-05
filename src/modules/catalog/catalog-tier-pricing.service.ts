@@ -14,7 +14,6 @@ type VariantForTier = {
   price: Prisma.Decimal;
   priceMode: ProductPriceMode;
   costPriceCny: Prisma.Decimal | null;
-  exwMarkupPct?: Prisma.Decimal | null;
   weightKg: Prisma.Decimal | null;
   volumeLiters: Prisma.Decimal | null;
 };
@@ -22,6 +21,7 @@ type VariantForTier = {
 function calcFormulaRetailRub(
   variant: VariantForTier,
   calcIn: PricingProfileCalcInput,
+  exwMarkupPct = 0,
 ): number | null {
   if (variant.priceMode !== ProductPriceMode.FORMULA) return null;
   const cny = variant.costPriceCny?.toNumber();
@@ -42,7 +42,7 @@ function calcFormulaRetailRub(
   }
   const { retailRub } = calcMskAndRetailRub(calcIn, {
     costPriceCny: cny,
-    exwMarkupPct: variant.exwMarkupPct?.toNumber(),
+    exwMarkupPct,
     grossWeightKg: wkg,
     volumeM3: vm3,
   });
@@ -53,9 +53,10 @@ function variantDisplayPriceRub(
   variant: VariantForTier,
   tierApplies: boolean,
   tierCalcIn: PricingProfileCalcInput | null,
+  exwMarkupPct = 0,
 ): number {
   if (tierApplies && tierCalcIn) {
-    const tier = calcFormulaRetailRub(variant, tierCalcIn);
+    const tier = calcFormulaRetailRub(variant, tierCalcIn, exwMarkupPct);
     if (tier != null) return tier;
   }
   return priceToNumber(variant.price);
@@ -116,6 +117,7 @@ export class CatalogTierPricingService {
     categoryId: string,
     productCategories: { categoryId: string }[],
     variants: VariantForTier[],
+    exwMarkupPct = 0,
   ): number[] {
     if (!tierContext) {
       return variants.map((v) => priceToNumber(v.price));
@@ -126,7 +128,7 @@ export class CatalogTierPricingService {
       categoryIds,
     );
     const tierCalc = tierApplies ? tierContext.tierCalcIn : null;
-    return variants.map((v) => variantDisplayPriceRub(v, tierApplies, tierCalc));
+    return variants.map((v) => variantDisplayPriceRub(v, tierApplies, tierCalc, exwMarkupPct));
   }
 
   async resolveVariantDisplayPricesForUser(
@@ -136,7 +138,20 @@ export class CatalogTierPricingService {
     variants: VariantForTier[],
   ): Promise<number[]> {
     const tierContext = await this.loadTierContext(userId);
-    return this.resolveVariantDisplayPrices(tierContext, categoryId, productCategories, variants);
+    const categoryIds = collectProductCategoryIds(categoryId, productCategories);
+    const exwProfile = await this.pricingAdmin.findProfileForCategoryIds(
+      categoryIds,
+      'RU',
+      'EXW',
+    );
+    const exwMarkupPct = exwProfile?.markupPct?.toNumber() ?? 0;
+    return this.resolveVariantDisplayPrices(
+      tierContext,
+      categoryId,
+      productCategories,
+      variants,
+      exwMarkupPct,
+    );
   }
 
   /**
@@ -153,7 +168,6 @@ export class CatalogTierPricingService {
       price: true,
       priceMode: true,
       costPriceCny: true,
-      exwMarkupPct: true,
       weightKg: true,
       volumeLiters: true,
       product: {
@@ -224,8 +238,76 @@ export class CatalogTierPricingService {
     return this.pricingAdmin.listPublicMarkets();
   }
 
+  /**
+   * Минимальный EXW ¥ по productId.
+   * Наценка — из EXW-профиля рынка (как PDP); нет профиля страны — fallback RU.
+   */
+  async minExwCnyByProductIds(
+    productIdsInput: string[],
+    marketRaw?: string | null,
+  ): Promise<Map<string, number | null>> {
+    const market = parsePricingMarket(marketRaw);
+    const productIds = [
+      ...new Set(productIdsInput.map((id) => id.trim()).filter(Boolean)),
+    ];
+    const out = new Map<string, number | null>();
+    if (!productIds.length) return out;
+
+    const products = await this.prisma.product.findMany({
+      where: { id: { in: productIds } },
+      select: {
+        id: true,
+        categoryId: true,
+        productCategories: { select: { categoryId: true } },
+        variants: {
+          where: { isActive: true },
+          select: { costPriceCny: true },
+        },
+      },
+    });
+    const markupByKey = new Map<string, number>();
+    for (const product of products) {
+      const categoryIds = collectProductCategoryIds(
+        product.categoryId,
+        product.productCategories,
+      );
+      const key = `${market}|${categoryIds.slice().sort().join('|')}`;
+      let markup = markupByKey.get(key);
+      if (markup == null) {
+        const exwProfileMarket = await this.pricingAdmin.findProfileForCategoryIds(
+          categoryIds,
+          market,
+          'EXW',
+        );
+        const exwProfile =
+          exwProfileMarket ??
+          (market !== 'RU'
+            ? await this.pricingAdmin.findProfileForCategoryIds(categoryIds, 'RU', 'EXW')
+            : null);
+        markup = exwProfile?.markupPct?.toNumber() ?? 0;
+        markupByKey.set(key, markup);
+      }
+      let min: number | null = null;
+      for (const variant of product.variants) {
+        const cost = variant.costPriceCny?.toNumber();
+        if (cost == null || !Number.isFinite(cost) || cost <= 0) continue;
+        const exw = exwYuan(cost, markup);
+        if (!(exw > 0)) continue;
+        min = min == null ? exw : Math.min(min, exw);
+      }
+      out.set(product.id, min);
+    }
+    for (const id of productIds) {
+      if (!out.has(id)) out.set(id, null);
+    }
+    return out;
+  }
+
   /** Минимальный EXW ¥ по активным вариантам. Карточка конвертирует его в валюту страны. */
-  async attachExwCnyMin<T extends Record<string, unknown>>(hits: T[]): Promise<T[]> {
+  async attachExwCnyMin<T extends Record<string, unknown>>(
+    hits: T[],
+    marketRaw?: string | null,
+  ): Promise<T[]> {
     if (!hits.length) return hits;
     const productIds = [
       ...new Set(
@@ -235,29 +317,18 @@ export class CatalogTierPricingService {
       ),
     ];
     if (!productIds.length) return hits;
-    const variants = await this.prisma.productVariant.findMany({
-      where: { productId: { in: productIds }, isActive: true },
-      select: { productId: true, costPriceCny: true, exwMarkupPct: true },
-    });
-    const minByProduct = new Map<string, number>();
-    for (const variant of variants) {
-      const cost = variant.costPriceCny?.toNumber();
-      if (cost == null || !Number.isFinite(cost) || cost <= 0) continue;
-      const exw = exwYuan(cost, variant.exwMarkupPct?.toNumber());
-      const prev = minByProduct.get(variant.productId);
-      if (prev == null || exw < prev) minByProduct.set(variant.productId, exw);
-    }
+    const minByProduct = await this.minExwCnyByProductIds(productIds, marketRaw);
     return hits.map((hit) => {
       const id = hit.id;
       if (typeof id !== 'string') return hit;
-      const exwCnyMin = minByProduct.get(id) ?? null;
-      return { ...hit, exwCnyMin };
+      return { ...hit, exwCnyMin: minByProduct.get(id) ?? null };
     });
   }
 
   /**
    * EXW и DDP выбранной страны для вариантов PDP.
-   * DDP есть, если для страны и категории есть профиль. Ручная цена в рублях — DDP только для РФ.
+   * EXW-наценка — из EXW-профиля рынка. DDP — из DDP-профиля.
+   * Ручная цена в рублях — DDP только для РФ.
    */
   async quoteVariantsForMarket(
     marketRaw: string | undefined,
@@ -267,16 +338,25 @@ export class CatalogTierPricingService {
   ): Promise<{ exwCny: number | null; ddpAmount: number | null }[]> {
     const market: PricingMarketCode = parsePricingMarket(marketRaw);
     const categoryIds = collectProductCategoryIds(categoryId, productCategories);
-    const profile = await this.pricingAdmin.findProfileForCategoryIds(categoryIds, market);
-    const calcIn = profile ? this.pricingAdmin.profileToCalcInput(profile) : null;
+    const [ddpProfile, exwProfileMarket] = await Promise.all([
+      this.pricingAdmin.findProfileForCategoryIds(categoryIds, market, 'DDP'),
+      this.pricingAdmin.findProfileForCategoryIds(categoryIds, market, 'EXW'),
+    ]);
+    const exwProfile =
+      exwProfileMarket ??
+      (market !== 'RU'
+        ? await this.pricingAdmin.findProfileForCategoryIds(categoryIds, 'RU', 'EXW')
+        : null);
+    const calcIn = ddpProfile ? this.pricingAdmin.profileToCalcInput(ddpProfile) : null;
+    const exwMarkupPct = exwProfile?.markupPct?.toNumber() ?? 0;
     return variants.map((variant) => {
       const cost = variant.costPriceCny?.toNumber();
       const exwCny =
         cost != null && Number.isFinite(cost) && cost > 0
-          ? exwYuan(cost, variant.exwMarkupPct?.toNumber())
+          ? exwYuan(cost, exwMarkupPct)
           : null;
       if (variant.priceMode === ProductPriceMode.FORMULA && calcIn) {
-        const ddp = calcFormulaRetailRub(variant, calcIn);
+        const ddp = calcFormulaRetailRub(variant, calcIn, exwMarkupPct);
         return { exwCny, ddpAmount: ddp };
       }
       if (market === 'RU' && variant.priceMode === ProductPriceMode.MANUAL) {
@@ -294,8 +374,9 @@ export class CatalogTierPricingService {
   async enrichSearchHits<T extends Record<string, unknown>>(
     hits: T[],
     userId?: string,
+    marketRaw?: string | null,
   ): Promise<T[]> {
-    const withExw = await this.attachExwCnyMin(hits);
+    const withExw = await this.attachExwCnyMin(hits, marketRaw);
     if (!userId?.trim() || withExw.length === 0) return withExw;
 
     const tierContext = await this.loadTierContext(userId);
@@ -322,7 +403,6 @@ export class CatalogTierPricingService {
             price: true,
             priceMode: true,
             costPriceCny: true,
-            exwMarkupPct: true,
             weightKg: true,
             volumeLiters: true,
           },
@@ -331,12 +411,29 @@ export class CatalogTierPricingService {
     });
 
     const rangeByProductId = new Map<string, { min: number; max: number }>();
+    const markupByKey = new Map<string, number>();
     for (const product of products) {
+      const categoryIds = collectProductCategoryIds(
+        product.categoryId,
+        product.productCategories,
+      );
+      const key = categoryIds.slice().sort().join('|');
+      let exwMarkupPct = markupByKey.get(key);
+      if (exwMarkupPct == null) {
+        const exwProfile = await this.pricingAdmin.findProfileForCategoryIds(
+          categoryIds,
+          'RU',
+          'EXW',
+        );
+        exwMarkupPct = exwProfile?.markupPct?.toNumber() ?? 0;
+        markupByKey.set(key, exwMarkupPct);
+      }
       const prices = this.resolveVariantDisplayPrices(
         tierContext,
         product.categoryId,
         product.productCategories,
         product.variants,
+        exwMarkupPct,
       ).filter((n) => n > 0);
       if (!prices.length) continue;
       rangeByProductId.set(product.id, {

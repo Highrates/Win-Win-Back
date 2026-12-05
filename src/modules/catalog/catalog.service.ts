@@ -30,7 +30,7 @@ import {
   collectSizeLabelsFromModifications,
 } from '../../meilisearch/product-search-doc';
 import { CatalogTierPricingService, publicDdpRub } from './catalog-tier-pricing.service';
-import { exwYuan, parsePricingMarket } from './pricing-markets';
+import { parsePricingMarket } from './pricing-markets';
 import {
   moscowCalendarDay,
   selectHomeRailProducts,
@@ -138,28 +138,14 @@ export type PublicCategoryTreeRoot = PublicCategoryTreeChild & {
   children: PublicCategoryTreeChild[];
 };
 
-function numFromDecimal(value: { toNumber(): number } | number | null | undefined): number | null {
-  if (value == null) return null;
-  const n = typeof value === 'number' ? value : value.toNumber();
-  return Number.isFinite(n) ? n : null;
-}
-
-/** Минимальный EXW ¥ по активным вариантам. Нет себеса — null. */
-function minExwCny(
-  variants: Array<{
-    costPriceCny?: { toNumber(): number } | number | null;
-    exwMarkupPct?: { toNumber(): number } | number | null;
-  }>,
-): number | null {
-  let min: number | null = null;
-  for (const variant of variants) {
-    const cost = numFromDecimal(variant.costPriceCny);
-    if (cost == null || cost <= 0) continue;
-    const exw = exwYuan(cost, numFromDecimal(variant.exwMarkupPct) ?? 0);
-    if (!(exw > 0)) continue;
-    min = min == null ? exw : Math.min(min, exw);
-  }
-  return min;
+/** Заполнить exwCnyMin из EXW-профиля рынка (единый путь с Meili/PDP). */
+async function withExwCnyMinFromProfile<T extends { id: string; exwCnyMin?: number | null }>(
+  tierPricing: CatalogTierPricingService,
+  products: T[],
+  marketRaw?: string | null,
+): Promise<T[]> {
+  if (!products.length) return products;
+  return tierPricing.attachExwCnyMin(products, marketRaw);
 }
 
 @Injectable()
@@ -557,7 +543,6 @@ export class CatalogService {
             price: true,
             priceMode: true,
             costPriceCny: true,
-            exwMarkupPct: true,
             weightKg: true,
             volumeLiters: true,
             sku: true,
@@ -703,6 +688,7 @@ export class CatalogService {
     page?: number;
     limit?: number;
     userId?: string;
+    market?: string;
     sort?: ProductSearchSort | string;
     priceFrom?: number | string;
     priceTo?: number | string;
@@ -843,7 +829,11 @@ export class CatalogService {
         (h): h is Record<string, unknown> & { id: string } => typeof h.id === 'string' && !!h.id,
       );
       const liked = await enrichProductsWithLikedByMe(this.prisma, deduped, params.userId);
-      const hits = await this.tierPricing.enrichSearchHits(liked, params.userId);
+      const hits = await this.tierPricing.enrichSearchHits(
+        liked,
+        params.userId,
+        params.market,
+      );
       return {
         hits,
         total: result.estimatedTotalHits ?? hits.length,
@@ -1174,6 +1164,7 @@ export class CatalogService {
       q?: string;
       categoryId?: string;
       brandId?: string;
+      market?: string;
     },
     page: number,
     limit: number,
@@ -1302,7 +1293,7 @@ export class CatalogService {
       }),
     );
     const liked = await enrichProductsWithLikedByMe(this.prisma, rawHits, userId);
-    const hits = await this.tierPricing.enrichSearchHits(liked, userId);
+    const hits = await this.tierPricing.enrichSearchHits(liked, userId, params.market);
     return { hits, total, page, limit };
   }
 
@@ -1446,7 +1437,7 @@ export class CatalogService {
   /**
    * Публичная коллекция товаров по slug (`kind: PRODUCT`, активная), порядок как в админке.
    */
-  async getCuratedProductCollectionBySlug(slug: string, userId?: string) {
+  async getCuratedProductCollectionBySlug(slug: string, userId?: string, market?: string) {
     const col = await this.prisma.curatedCollection.findFirst({
       where: { slug, isActive: true, kind: CuratedCollectionKind.PRODUCT },
       include: {
@@ -1468,7 +1459,6 @@ export class CatalogService {
                     price: true,
                     currency: true,
                     costPriceCny: true,
-                    exwMarkupPct: true,
                     widthMm: true,
                     heightMm: true,
                     model3dUrl: true,
@@ -1517,7 +1507,7 @@ export class CatalogService {
         variantId: dv?.id ?? null,
         price: dv?.price ?? null,
         currency: dv?.currency ?? 'RUB',
-        exwCnyMin: minExwCny(p.variants),
+        exwCnyMin: null as number | null,
         images,
         categoryId: p.categoryId,
         brandId: p.brandId ?? p.brand?.id ?? null,
@@ -1535,7 +1525,13 @@ export class CatalogService {
       };
     });
 
-    const tierHits = products.map((p) => {
+    const productsWithExw = await withExwCnyMinFromProfile(
+      this.tierPricing,
+      products,
+      market,
+    );
+
+    const tierHits = productsWithExw.map((p) => {
       const priceNum = p.price != null ? priceToNumber(p.price) : 0;
       return {
         id: p.id,
@@ -1545,11 +1541,15 @@ export class CatalogService {
         sortPrice: priceNum,
       };
     });
-    const enrichedTierHits = await this.tierPricing.enrichSearchHits(tierHits, userId);
+    const enrichedTierHits = await this.tierPricing.enrichSearchHits(
+      tierHits,
+      userId,
+      market,
+    );
     const tierPriceByProductId = new Map(
       enrichedTierHits.map((h) => [h.id, h.price as number]),
     );
-    const productsWithTier = products.map((p) => {
+    const productsWithTier = productsWithExw.map((p) => {
       const tierPrice = tierPriceByProductId.get(p.id);
       if (tierPrice == null || !Number.isFinite(tierPrice) || tierPrice <= 0) return p;
       return { ...p, price: tierPrice };
@@ -1570,7 +1570,7 @@ export class CatalogService {
    * Product-рельсы для главной: showOnHome + homeOrder.
    * Один batch load items + один tier/likes enrich (без N+1 по slug).
    */
-  async listHomeProductRails(userId?: string) {
+  async listHomeProductRails(userId?: string, market?: string) {
     const cols = await this.prisma.curatedCollection.findMany({
       where: {
         showOnHome: true,
@@ -1598,7 +1598,6 @@ export class CatalogService {
                     price: true,
                     currency: true,
                     costPriceCny: true,
-                    exwMarkupPct: true,
                     widthMm: true,
                     heightMm: true,
                     model3dUrl: true,
@@ -1671,7 +1670,7 @@ export class CatalogService {
         variantId: dv?.id ?? null,
         price: dv?.price != null ? priceToNumber(dv.price) : null,
         currency: dv?.currency ?? 'RUB',
-        exwCnyMin: minExwCny(p.variants),
+        exwCnyMin: null,
         images,
         categoryId: p.categoryId,
         brandId: p.brandId ?? p.brand?.id ?? null,
@@ -1701,7 +1700,11 @@ export class CatalogService {
       orderedIdsByCol.set(col.id, ids);
     }
 
-    const uniqueProducts = [...uniqueById.values()];
+    const uniqueProducts = await withExwCnyMinFromProfile(
+      this.tierPricing,
+      [...uniqueById.values()],
+      market,
+    );
     const tierHits = uniqueProducts.map((p) => {
       const priceNum = p.price != null ? p.price : 0;
       return {
@@ -1712,7 +1715,11 @@ export class CatalogService {
         sortPrice: priceNum,
       };
     });
-    const enrichedTierHits = await this.tierPricing.enrichSearchHits(tierHits, userId);
+    const enrichedTierHits = await this.tierPricing.enrichSearchHits(
+      tierHits,
+      userId,
+      market,
+    );
     const tierPriceByProductId = new Map(
       enrichedTierHits.map((h) => [h.id, h.price as number]),
     );
@@ -1774,7 +1781,7 @@ export class CatalogService {
    * Все активные товарные коллекции и наборы для витрины каталога (полный состав, без лимита).
    * Сначала коллекции (`kind: PRODUCT`), затем наборы — по `sortOrder`.
    */
-  async listPublicCollectionsAndSets(userId?: string) {
+  async listPublicCollectionsAndSets(userId?: string, market?: string) {
     const productInclude = {
       images: { orderBy: { sortOrder: 'asc' as const }, take: 6 },
       variants: {
@@ -1786,7 +1793,6 @@ export class CatalogService {
           price: true,
           currency: true,
           costPriceCny: true,
-          exwMarkupPct: true,
         },
       },
     };
@@ -1836,7 +1842,6 @@ export class CatalogService {
         price: Prisma.Decimal | number | null;
         currency: string;
         costPriceCny?: Prisma.Decimal | number | null;
-        exwMarkupPct?: Prisma.Decimal | number | null;
       }[];
     };
 
@@ -1852,7 +1857,7 @@ export class CatalogService {
           variantId: dv?.id ?? null,
           price: dv?.price ?? null,
           currency: dv?.currency ?? 'RUB',
-          exwCnyMin: minExwCny(p.variants),
+          exwCnyMin: null as number | null,
           images,
           casesLinkedCount: p.casesLinkedCount,
           qaMessageCountPublic: p.qaMessageCountPublic,
@@ -1882,7 +1887,21 @@ export class CatalogService {
     const allProducts = drafts.flatMap((d) => d.products);
     if (!allProducts.length) return { items: [] as SectionDraft[] };
 
-    const tierHits = allProducts.map((p) => {
+    const allWithExw = await withExwCnyMinFromProfile(
+      this.tierPricing,
+      allProducts,
+      market,
+    );
+    const exwById = new Map(allWithExw.map((p) => [p.id, p.exwCnyMin]));
+    const draftsWithExw = drafts.map((d) => ({
+      ...d,
+      products: d.products.map((p) => ({
+        ...p,
+        exwCnyMin: exwById.get(p.id) ?? null,
+      })),
+    }));
+
+    const tierHits = allWithExw.map((p) => {
       const priceNum = p.price != null ? priceToNumber(p.price) : 0;
       return {
         id: p.id,
@@ -1892,12 +1911,16 @@ export class CatalogService {
         sortPrice: priceNum,
       };
     });
-    const enrichedTierHits = await this.tierPricing.enrichSearchHits(tierHits, userId);
+    const enrichedTierHits = await this.tierPricing.enrichSearchHits(
+      tierHits,
+      userId,
+      market,
+    );
     const tierPriceByProductId = new Map(
       enrichedTierHits.map((h) => [h.id, h.price as number]),
     );
 
-    const withTiers = drafts.map((d) => ({
+    const withTiers = draftsWithExw.map((d) => ({
       ...d,
       products: d.products.map((p) => {
         const tierPrice = tierPriceByProductId.get(p.id);
@@ -1923,7 +1946,11 @@ export class CatalogService {
   /**
    * Товары из тех же кураторских наборов, что и данный товар (без самого товара), без дублей.
    */
-  async getProductSiblingsFromCuratedSets(productSlug: string, userId?: string) {
+  async getProductSiblingsFromCuratedSets(
+    productSlug: string,
+    userId?: string,
+    market?: string,
+  ) {
     const p = await this.prisma.product.findUnique({
       where: { slug: productSlug, isActive: true },
       select: { id: true },
@@ -1967,7 +1994,6 @@ export class CatalogService {
                 variantLabel: true,
                 price: true,
                 costPriceCny: true,
-                exwMarkupPct: true,
                 variantProductImages: {
                   take: 6,
                   orderBy: { sortOrder: 'asc' },
@@ -2002,13 +2028,21 @@ export class CatalogService {
         slug: pr.slug,
         name: displayName,
         price: dv?.price != null ? priceToNumber(dv.price) : 0,
-        exwCnyMin: minExwCny(pr.variants),
+        exwCnyMin: null as number | null,
         thumbUrl: imageUrls[0] ?? null,
         imageUrls,
         casesLinkedCount: pr.casesLinkedCount,
         qaMessageCountPublic: pr.qaMessageCountPublic,
         likesDisplayCount: Math.max(0, pr.likesUserCount + pr.likesAdminBoost),
       });
+    }
+
+    const exwByProductId = await this.tierPricing.minExwCnyByProductIds(
+      items.map((it) => it.productId),
+      market,
+    );
+    for (const it of items) {
+      it.exwCnyMin = exwByProductId.get(it.productId) ?? null;
     }
 
     const tierHits = items.map((it) => ({
@@ -2018,7 +2052,11 @@ export class CatalogService {
       priceMax: it.price,
       sortPrice: it.price,
     }));
-    const enrichedTierHits = await this.tierPricing.enrichSearchHits(tierHits, userId);
+    const enrichedTierHits = await this.tierPricing.enrichSearchHits(
+      tierHits,
+      userId,
+      market,
+    );
     const tierPriceByProductId = new Map(
       enrichedTierHits.map((h) => [h.id, h.price as number]),
     );
@@ -2044,7 +2082,7 @@ export class CatalogService {
   }
 
   /** Короткие данные товара по id (для ЛК кейсов, витрины дизайнера и т.п.). Только активные; неизвестные id — плейсхолдер. */
-  async resolveProductSummariesByIds(idsInput: string[]) {
+  async resolveProductSummariesByIds(idsInput: string[], market?: string) {
     const ids = [...new Set(idsInput.map((x) => String(x).trim()).filter(Boolean))].slice(0, 80);
     type Item = {
       id: string;
@@ -2082,7 +2120,6 @@ export class CatalogService {
             variantLabel: true,
             price: true,
             costPriceCny: true,
-            exwMarkupPct: true,
           },
         },
       },
@@ -2112,7 +2149,7 @@ export class CatalogService {
         slug: r.slug,
         name: displayName,
         price: priceToNumber(dv?.price ?? 0),
-        exwCnyMin: minExwCny(r.variants),
+        exwCnyMin: null,
         imageUrl: galleryUrls[0] ?? null,
         imageUrls: galleryUrls,
           casesLinkedCount: r.casesLinkedCount,
@@ -2120,7 +2157,8 @@ export class CatalogService {
           likesDisplayCount: Math.max(0, r.likesUserCount + r.likesAdminBoost),
       };
     });
-    return { items };
+    const withExw = await withExwCnyMinFromProfile(this.tierPricing, items, market);
+    return { items: withExw };
   }
 }
 

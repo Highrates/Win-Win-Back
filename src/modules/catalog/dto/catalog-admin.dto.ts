@@ -645,12 +645,6 @@ export class CreateProductVariantAdminDto {
   @IsOptional()
   @IsNumber()
   @Min(0)
-  @Max(1000)
-  exwMarkupPct?: number | null;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
   weightKg?: number | null;
 
   @IsOptional()
@@ -773,12 +767,6 @@ export class UpdateProductVariantAdminDto {
   @IsNumber()
   @Min(0)
   costPriceCny?: number | null;
-
-  @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Max(1000)
-  exwMarkupPct?: number | null;
 
   @IsOptional()
   @IsString()

@@ -224,7 +224,6 @@ export class CatalogVariantAdminService {
       galleryProductImageIds: row.variantProductImages.map((l) => l.productImageId),
       priceMode: row.priceMode === ProductPriceMode.FORMULA ? 'formula' : 'manual',
       costPriceCny: row.costPriceCny?.toString() ?? null,
-      exwMarkupPct: row.exwMarkupPct?.toString() ?? '0',
       price: row.price.toString(),
       currency: row.currency,
       isActive: row.isActive,
@@ -285,7 +284,6 @@ export class CatalogVariantAdminService {
               priceMode: requestedMode,
               price: dto.price ?? 0,
               costPriceCny: dto.costPriceCny,
-              exwMarkupPct: dto.exwMarkupPct,
               weightKg: dto.weightKg,
               volumeLiters: dto.volumeLiters,
             },
@@ -346,7 +344,6 @@ export class CatalogVariantAdminService {
             currency: 'RUB',
             priceMode: priceBlock.priceMode,
             costPriceCny: priceBlock.costPriceCny,
-            exwMarkupPct: new Prisma.Decimal(dto.exwMarkupPct ?? 0),
             weightKg:
               dto.weightKg != null && dto.weightKg > 0 ? new Prisma.Decimal(dto.weightKg) : null,
             volumeLiters:
@@ -429,10 +426,6 @@ export class CatalogVariantAdminService {
         dto.costPriceCny !== undefined
           ? dto.costPriceCny
           : existing.costPriceCny?.toNumber() ?? null,
-      exwMarkupPct:
-        dto.exwMarkupPct !== undefined
-          ? dto.exwMarkupPct
-          : existing.exwMarkupPct?.toNumber() ?? 0,
       weightKg:
         dto.weightKg !== undefined ? dto.weightKg : existing.weightKg?.toNumber() ?? null,
       volumeLiters:
@@ -454,10 +447,6 @@ export class CatalogVariantAdminService {
     const variantUpdate: Prisma.ProductVariantUpdateInput = {
       priceMode: priceBlock.priceMode,
       costPriceCny: priceBlock.costPriceCny,
-      exwMarkupPct:
-        dto.exwMarkupPct !== undefined
-          ? new Prisma.Decimal(dto.exwMarkupPct ?? 0)
-          : undefined,
       price: priceBlock.price,
       currency,
       sku,

@@ -77,17 +77,23 @@ export class CatalogController {
   /** Все активные товарные коллекции и наборы (полный состав). */
   @Public()
   @Get('collections-and-sets')
-  async collectionsAndSets(@Headers('authorization') authorization: string | undefined) {
+  async collectionsAndSets(
+    @Headers('authorization') authorization: string | undefined,
+    @Query('market') market?: string,
+  ) {
     const userId = userIdFromBearerHeader(this.jwtService, authorization);
-    return this.catalogService.listPublicCollectionsAndSets(userId);
+    return this.catalogService.listPublicCollectionsAndSets(userId, market);
   }
 
   /** Product-рельсы для главной (showOnHome). Должен быть выше `:slug`. */
   @Public()
   @Get('curated-collections/home')
-  async curatedCollectionsHome(@Headers('authorization') authorization: string | undefined) {
+  async curatedCollectionsHome(
+    @Headers('authorization') authorization: string | undefined,
+    @Query('market') market?: string,
+  ) {
     const userId = userIdFromBearerHeader(this.jwtService, authorization);
-    return this.catalogService.listHomeProductRails(userId);
+    return this.catalogService.listHomeProductRails(userId, market);
   }
 
   /** Кураторская коллекция по slug: бренды (`kind: BRAND`) или товары (`kind: PRODUCT`). */
@@ -96,11 +102,16 @@ export class CatalogController {
   async curatedCollectionBySlug(
     @Headers('authorization') authorization: string | undefined,
     @Param('slug') slug: string,
+    @Query('market') market?: string,
   ) {
     const userId = userIdFromBearerHeader(this.jwtService, authorization);
     const brands = await this.catalogService.getCuratedBrandCollectionBySlug(slug);
     if (brands) return brands;
-    const products = await this.catalogService.getCuratedProductCollectionBySlug(slug, userId);
+    const products = await this.catalogService.getCuratedProductCollectionBySlug(
+      slug,
+      userId,
+      market,
+    );
     if (!products) throw new NotFoundException();
     return products;
   }
@@ -132,6 +143,7 @@ export class CatalogController {
     @Query('hasCase') hasCase?: string,
     @Query('has3d') has3d?: string,
     @Query('hasDrawing') hasDrawing?: string,
+    @Query('market') market?: string,
   ) {
     const userId = userIdFromBearerHeader(this.jwtService, authorization);
     return this.catalogService.searchProducts({
@@ -142,6 +154,7 @@ export class CatalogController {
       page: page ? parseInt(page, 10) : undefined,
       limit: limit ? parseInt(limit, 10) : undefined,
       userId,
+      market,
       sort,
       priceFrom: priceFrom != null && priceFrom !== '' ? Number(priceFrom) : undefined,
       priceTo: priceTo != null && priceTo !== '' ? Number(priceTo) : undefined,
@@ -197,9 +210,10 @@ export class CatalogController {
   productSetSiblings(
     @Headers('authorization') authorization: string | undefined,
     @Param('slug') slug: string,
+    @Query('market') market?: string,
   ) {
     const userId = userIdFromBearerHeader(this.jwtService, authorization);
-    return this.catalogService.getProductSiblingsFromCuratedSets(slug, userId);
+    return this.catalogService.getProductSiblingsFromCuratedSets(slug, userId, market);
   }
 
   @Public()

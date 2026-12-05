@@ -481,16 +481,9 @@ export class CommercialProposalService {
     return out as Prisma.InputJsonValue;
   }
 
-  private async exwMarkupByVariantId(
-    ids: Array<string | null | undefined>,
-  ): Promise<Map<string, number>> {
-    const uniq = [...new Set(ids.map((id) => id?.trim()).filter((id): id is string => Boolean(id)))];
-    if (!uniq.length) return new Map();
-    const rows = await this.prisma.productVariant.findMany({
-      where: { id: { in: uniq } },
-      select: { id: true, exwMarkupPct: true },
-    });
-    return new Map(rows.map((row) => [row.id, row.exwMarkupPct?.toNumber() ?? 0]));
+  private async defaultExwMarkupPct(): Promise<number> {
+    const profile = await this.pricingAdmin.findDefaultProfile('RU', 'EXW');
+    return profile?.markupPct?.toNumber() ?? 0;
   }
 
   private async enrichLinesWithVariantGross<
@@ -932,9 +925,7 @@ export class CommercialProposalService {
     }
     const patchedIds = new Set(pairs.map((p) => p.line.id));
     const changes: PiExcelLineChange[] = [];
-    const markupByVariant = await this.exwMarkupByVariantId(
-      draftLines.map((l) => l.productVariantId),
-    );
+    const exwMarkupPct = await this.defaultExwMarkupPct();
 
     const nextLines: CommercialProposalLineInputDto[] = draftLines.map((l) => {
       const pair = pairs.find((p) => p.line.id === l.id);
@@ -965,9 +956,6 @@ export class CommercialProposalService {
       const volumeBefore = volumeM3FromOrderSnapshot(l.snapshot);
       const weight = patch.weightKg ?? weightFromSnapshot(mergedSnap);
       const volume = patch.volumeM3 ?? volumeM3FromOrderSnapshot(mergedSnap);
-      const exwMarkupPct = l.productVariantId
-        ? markupByVariant.get(l.productVariantId) ?? 0
-        : 0;
       const price =
         patch.unitPrice != null && Number.isFinite(patch.unitPrice) && patch.unitPrice >= 0
           ? this.cnyToRubForImport(calcIn, patch.unitPrice, weight, volume, label, exwMarkupPct)

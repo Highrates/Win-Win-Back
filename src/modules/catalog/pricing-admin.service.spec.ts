@@ -5,6 +5,8 @@ import { TYPICAL_SOURCING_WEIGHT_KG, TYPICAL_SOURCING_VOLUME_M3 } from './pricin
 
 const profileEntity = {
   id: 'pp-1',
+  market: 'RU' as const,
+  incoterm: 'DDP' as const,
   name: 'Розница',
   sortOrder: 0,
   isDefault: true,
@@ -158,7 +160,7 @@ describe('PricingAdminService profiles CRUD', () => {
       customsAdValoremPct: 10,
       customsWeightPct: 8,
       vatPct: 22,
-      markupPct: -5,
+      markupPct: 5,
       agentRub: 50000,
       warehousePortUsd: 950,
       fobUsd: 4000,
@@ -170,13 +172,51 @@ describe('PricingAdminService profiles CRUD', () => {
     expect(prisma.pricingProfile.create).toHaveBeenCalledOnce();
   });
 
+  it('createProfile: EXW пишет короткую форму и дефолты логистики', async () => {
+    prisma.pricingProfile.count.mockResolvedValue(0);
+    prisma.pricingProfile.create.mockResolvedValue({
+      ...profileEntity,
+      incoterm: 'EXW',
+      isDefault: true,
+      markupPct: new Prisma.Decimal(15),
+    });
+
+    await svc.createProfile({
+      name: 'EXW РФ',
+      incoterm: 'EXW',
+      market: 'RU',
+      cnyRate: 11.5,
+      usdRate: 79,
+      eurRate: 91,
+      markupPct: 15,
+      categoryIds: ['cat-a', 'cat-b'],
+    });
+
+    expect(prisma.pricingProfile.count).toHaveBeenCalledWith({
+      where: { market: 'RU', incoterm: 'EXW' },
+    });
+    expect(prisma.pricingProfile.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          incoterm: 'EXW',
+          isDefault: true,
+          markupPct: expect.anything(),
+          containerType: '40',
+          transferCommissionPct: expect.anything(),
+        }),
+      }),
+    );
+  });
+
   it('findProfileForCategoryIds: любой профиль с пересечением категорий', async () => {
     prisma.pricingProfile.findFirst.mockResolvedValue(profileEntity);
     await svc.findProfileForCategoryIds(['cat-a']);
+    expect(prisma.pricingProfile.findFirst).toHaveBeenCalledTimes(1);
     expect(prisma.pricingProfile.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: {
           market: 'RU',
+          incoterm: 'DDP',
           categories: { some: { categoryId: { in: ['cat-a'] } } },
         },
         orderBy: [{ isDefault: 'asc' }, { sortOrder: 'asc' }],
@@ -199,8 +239,53 @@ describe('PricingAdminService profiles CRUD', () => {
       expect.objectContaining({
         where: {
           market: 'RU',
+          incoterm: 'DDP',
           categories: { some: { categoryId: { in: ['cat-light'] } } },
         },
+      }),
+    );
+  });
+
+  it('findProfileForCategoryIds: при miss категорий — основной профиль market+incoterm', async () => {
+    const defaultExw = {
+      ...profileEntity,
+      id: 'pp-exw',
+      incoterm: 'EXW' as const,
+      isDefault: true,
+      markupPct: new Prisma.Decimal(20),
+      categories: [{ categoryId: 'other' }],
+    };
+    prisma.pricingProfile.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(defaultExw);
+    const result = await svc.findProfileForCategoryIds(['orphan-cat'], 'RU', 'EXW');
+    expect(result).toEqual(defaultExw);
+    expect(prisma.pricingProfile.findFirst).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: {
+          market: 'RU',
+          incoterm: 'EXW',
+          categories: { some: { categoryId: { in: ['orphan-cat'] } } },
+        },
+      }),
+    );
+    expect(prisma.pricingProfile.findFirst).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        where: { isDefault: true, market: 'RU', incoterm: 'EXW' },
+      }),
+    );
+  });
+
+  it('findProfileForCategoryIds: пустые категории — сразу основной', async () => {
+    prisma.pricingProfile.findFirst.mockResolvedValue(profileEntity);
+    const result = await svc.findProfileForCategoryIds([], 'RU', 'DDP');
+    expect(result).toEqual(profileEntity);
+    expect(prisma.pricingProfile.findFirst).toHaveBeenCalledTimes(1);
+    expect(prisma.pricingProfile.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { isDefault: true, market: 'RU', incoterm: 'DDP' },
       }),
     );
   });
@@ -225,7 +310,9 @@ describe('PricingAdminService preview and public markets', () => {
     prisma.pricingProfile.findFirst.mockResolvedValue({ ...profileEntity, market: 'KZ' });
     await svc.findDefaultProfile('KZ');
     expect(prisma.pricingProfile.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { isDefault: true, market: 'KZ' } }),
+      expect.objectContaining({
+        where: { isDefault: true, market: 'KZ', incoterm: 'DDP' },
+      }),
     );
   });
 
@@ -240,22 +327,23 @@ describe('PricingAdminService preview and public markets', () => {
     });
     expect(prisma.pricingProfile.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ market: 'KZ' }),
+        where: expect.objectContaining({ market: 'KZ', incoterm: 'DDP' }),
       }),
     );
     expect(result.ok).toBe(true);
   });
 
-  it('listPublicMarkets отдаёт курс основного профиля каждой страны', async () => {
+  it('listPublicMarkets отдаёт курс основного EXW, иначе DDP', async () => {
     prisma.pricingProfile.findMany.mockResolvedValue([
-      { market: 'RU', cnyRate: new Prisma.Decimal(11.5) },
-      { market: 'UZ', cnyRate: new Prisma.Decimal(1600) },
-      { market: 'KZ', cnyRate: new Prisma.Decimal(70) },
-      { market: 'BY', cnyRate: new Prisma.Decimal('0.45') },
+      { market: 'RU', incoterm: 'EXW', cnyRate: new Prisma.Decimal(12) },
+      { market: 'RU', incoterm: 'DDP', cnyRate: new Prisma.Decimal(11.5) },
+      { market: 'UZ', incoterm: 'DDP', cnyRate: new Prisma.Decimal(1600) },
+      { market: 'KZ', incoterm: 'DDP', cnyRate: new Prisma.Decimal(70) },
+      { market: 'BY', incoterm: 'DDP', cnyRate: new Prisma.Decimal('0.45') },
     ]);
     const rows = await svc.listPublicMarkets();
     expect(rows.map((row) => [row.code, row.cnyRate])).toEqual([
-      ['RU', 11.5],
+      ['RU', 12],
       ['UZ', 1600],
       ['KZ', 70],
       ['BY', 0.45],

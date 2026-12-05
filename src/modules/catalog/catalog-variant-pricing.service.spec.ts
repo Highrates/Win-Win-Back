@@ -6,7 +6,7 @@ function dec(n: number) {
   return new Prisma.Decimal(n);
 }
 
-const profile = {
+const ddpProfile = {
   containerType: '40',
   containerMaxWeightKg: null,
   containerMaxVolumeM3: null,
@@ -25,9 +25,14 @@ const profile = {
   extraLogisticsRub: dec(0),
 };
 
+const exwProfile = { ...ddpProfile, markupPct: dec(20) };
+
 describe('CatalogVariantPricingService', () => {
   const pricingAdmin = {
-    findProfileForCategoryIds: vi.fn().mockResolvedValue(profile),
+    findProfileForCategoryIds: vi.fn().mockImplementation(async (_ids, _m, incoterm = 'DDP') => {
+      if (incoterm === 'EXW') return exwProfile;
+      return ddpProfile;
+    }),
   };
   const productSearchIndex = { syncProduct: vi.fn() };
   const prisma = {
@@ -44,18 +49,14 @@ describe('CatalogVariantPricingService', () => {
 
   const dims = { costPriceCny: 1000, weightKg: 10, volumeLiters: 1 };
 
-  it('resolveVariantPriceForWrite записывает DDP с наценкой себес', async () => {
-    const plain = await svc.resolveVariantPriceForWrite(
-      { priceMode: 'formula', ...dims, exwMarkupPct: 0 },
+  it('resolveVariantPriceForWrite берёт наценку себес из EXW-профиля', async () => {
+    const priced = await svc.resolveVariantPriceForWrite(
+      { priceMode: 'formula', ...dims },
       ['cat-1'],
     );
-    const marked = await svc.resolveVariantPriceForWrite(
-      { priceMode: 'formula', ...dims, exwMarkupPct: 20 },
-      ['cat-1'],
-    );
-    expect(plain.priceMode).toBe(ProductPriceMode.FORMULA);
-    expect(plain.price.toNumber()).toBe(13_200);
-    expect(marked.price.toNumber()).toBe(15_840);
+    expect(priced.priceMode).toBe(ProductPriceMode.FORMULA);
+    expect(priced.price.toNumber()).toBe(15_840);
+    expect(pricingAdmin.findProfileForCategoryIds).toHaveBeenCalledWith(['cat-1'], 'RU', 'EXW');
   });
 
   it('recalculateAllFormulaProductPrices переписывает сохранённую ₽-цену', async () => {
@@ -64,7 +65,6 @@ describe('CatalogVariantPricingService', () => {
         id: 'var-1',
         productId: 'p1',
         costPriceCny: dec(1000),
-        exwMarkupPct: dec(20),
         weightKg: dec(10),
         volumeLiters: dec(1),
         product: { categoryId: 'cat-1', productCategories: [] },
