@@ -1,5 +1,12 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { AuditAction, CommercialProposalStatus, CustomerKpDecision, OrderStatus } from '@prisma/client';
+import {
+  AuditAction,
+  CommercialProposalStatus,
+  CustomerKpDecision,
+  OrderStatus,
+  PricingIncoterm,
+  Prisma,
+} from '@prisma/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrdersService } from './orders.service';
 
@@ -10,9 +17,21 @@ function buildService() {
       findFirst: vi.fn(),
       findMany: vi.fn(async () => []),
       count: vi.fn(async () => 0),
+      create: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
       groupBy: vi.fn(async () => []),
+    },
+    orderItem: {
+      findMany: vi.fn(async () => []),
+      create: vi.fn(async () => ({})),
+      aggregate: vi.fn(async () => ({ _max: { sortOrder: 0 } })),
+    },
+    product: {
+      findFirst: vi.fn(async () => ({ id: 'p1' })),
+    },
+    productVariant: {
+      findFirst: vi.fn(async () => ({ id: 'v1' })),
     },
     commercialProposal: {
       findFirst: vi.fn(),
@@ -34,16 +53,29 @@ function buildService() {
     }),
   };
   const audit = { log: vi.fn(async () => undefined) };
-  const mail = { sendOrderSubmittedStaff: vi.fn(async () => undefined) };
+  const mail = {
+    sendOrderSubmittedStaff: vi.fn(async () => undefined),
+    sendOrderSubmittedPendingApprovalStaff: vi.fn(async () => undefined),
+  };
   const orderChat = {
     unreadCustomerCountsForStaffOrders: vi.fn(async () => ({})),
     onOrderStatusChanged: vi.fn(async () => undefined),
     purgeOrderChatMediaForOrder: vi.fn(async () => undefined),
+    getStaffNotifyEmailRecipients: vi.fn(async () => []),
+    postMessage: vi.fn(async () => undefined),
   };
   const config = { get: vi.fn(() => undefined) };
   const referrals = { ensureRewardsForCompletedOrder: vi.fn(async () => undefined) };
-  const orderProgramSnapshots = {};
-  const tierPricing = {};
+  const orderProgramSnapshots = {
+    captureForOrderIfNeeded: vi.fn(async () => undefined),
+  };
+  const tierPricing = {
+    resolveOrderLineUnitAmount: vi.fn(async () => ({
+      amount: 1200,
+      incoterm: 'EXW' as const,
+      currency: 'CNY' as const,
+    })),
+  };
 
   const service = new OrdersService(
     prisma as never,
@@ -56,7 +88,7 @@ function buildService() {
     tierPricing as never,
   );
 
-  return { service, prisma, audit, orderChat };
+  return { service, prisma, audit, orderChat, tierPricing, orderProgramSnapshots };
 }
 
 describe('OrdersService.updateStatus', () => {
@@ -318,5 +350,159 @@ describe('OrdersService customer KP path', () => {
     const upsertArg = prisma.userProfile.upsert.mock.calls[0]?.[0];
     expect(upsertArg.create).not.toHaveProperty('bic');
     expect(upsertArg.create).not.toHaveProperty('phone');
+  });
+});
+
+describe('OrdersService EXW preparation', () => {
+  it('recalcDraftTotal: смешанный черновик — только DDP ₽ в totalAmount', async () => {
+    const { service, prisma } = buildService();
+    prisma.orderItem.findMany.mockResolvedValue([
+      {
+        price: new Prisma.Decimal(5000),
+        quantity: 2,
+        incoterm: PricingIncoterm.DDP,
+        snapshot: { priceCurrency: 'RUB', incoterm: 'DDP' },
+      },
+      {
+        price: new Prisma.Decimal(1200),
+        quantity: 3,
+        incoterm: PricingIncoterm.EXW,
+        snapshot: { priceCurrency: 'CNY', incoterm: 'EXW' },
+      },
+      {
+        price: new Prisma.Decimal(800_000),
+        quantity: 1,
+        incoterm: PricingIncoterm.DDP,
+        snapshot: { priceCurrency: 'KZT', incoterm: 'DDP' },
+      },
+    ]);
+    prisma.order.update.mockResolvedValue({});
+
+    await (service as unknown as { recalcDraftTotal: (id: string) => Promise<void> }).recalcDraftTotal(
+      'ord-mix',
+    );
+
+    expect(prisma.order.update).toHaveBeenCalledWith({
+      where: { id: 'ord-mix' },
+      data: { totalAmount: new Prisma.Decimal('10000.00') },
+    });
+  });
+
+  it('addPreparationLine: POST Incoterm EXW → CNY price + snapshot meta', async () => {
+    const { service, prisma, tierPricing } = buildService();
+    const draft = {
+      id: 'ord-draft',
+      userId: 'u1',
+      status: OrderStatus.DRAFT,
+      totalAmount: new Prisma.Decimal(0),
+      currency: 'RUB',
+      items: [],
+    };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(draft)
+      .mockResolvedValueOnce({ ...draft, items: [] });
+    prisma.orderItem.findMany.mockResolvedValue([]);
+    prisma.order.update.mockResolvedValue(draft);
+    prisma.orderItem.create.mockResolvedValue({});
+
+    await service.addPreparationLine('u1', {
+      productId: 'p1',
+      productVariantId: 'v1',
+      quantity: 2,
+      unit: 'шт',
+      market: 'RU',
+      incoterm: 'EXW',
+      snapshot: { productName: 'Диван' },
+    });
+
+    expect(tierPricing.resolveOrderLineUnitAmount).toHaveBeenCalledWith(
+      'u1',
+      'p1',
+      'v1',
+      { productName: 'Диван' },
+      'RU',
+      'EXW',
+    );
+    expect(prisma.orderItem.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          incoterm: PricingIncoterm.EXW,
+          price: new Prisma.Decimal('1200.00'),
+          quantity: 2,
+          snapshot: expect.objectContaining({
+            incoterm: 'EXW',
+            priceCurrency: 'CNY',
+            productName: 'Диван',
+          }),
+        }),
+      }),
+    );
+  });
+
+  it('submitPreparationDraft: audit с exwLineCount и totalCny', async () => {
+    const { service, prisma, audit, orderProgramSnapshots } = buildService();
+    const items = [
+      {
+        id: 'li-ddp',
+        price: new Prisma.Decimal(10_000),
+        quantity: 1,
+        incoterm: PricingIncoterm.DDP,
+        snapshot: { priceCurrency: 'RUB' },
+      },
+      {
+        id: 'li-exw',
+        price: new Prisma.Decimal(1200),
+        quantity: 2,
+        incoterm: PricingIncoterm.EXW,
+        snapshot: { priceCurrency: 'CNY', incoterm: 'EXW' },
+      },
+    ];
+    const draft = {
+      id: 'ord-sub',
+      userId: 'u1',
+      status: OrderStatus.DRAFT,
+      customerName: 'Иван Иванов',
+      deliveryAddress: 'Москва',
+      comment: null,
+      items,
+    };
+    prisma.order.findFirst
+      .mockResolvedValueOnce(draft)
+      .mockResolvedValueOnce(draft);
+    prisma.orderItem.findMany.mockResolvedValue(items);
+    prisma.order.update
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({
+        ...draft,
+        status: OrderStatus.PENDING_APPROVAL,
+        items: items.map((it) => ({
+          ...it,
+          product: { id: 'p1', slug: 'p', name: 'Товар', images: [] },
+          productVariant: null,
+          unit: 'шт',
+          sortOrder: 0,
+          productId: 'p1',
+          productVariantId: null,
+        })),
+      });
+
+    await service.submitPreparationDraft('u1');
+
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: AuditAction.UPDATE,
+        entityType: 'Order',
+        entityId: 'ord-sub',
+        path: '/api/v1/orders/me/preparation/submit',
+        metadata: expect.objectContaining({
+          to: OrderStatus.PENDING_APPROVAL,
+          itemCount: 2,
+          exwLineCount: 1,
+          totalCny: 2400,
+          partialSubmit: false,
+        }),
+      }),
+    );
+    expect(orderProgramSnapshots.captureForOrderIfNeeded).toHaveBeenCalledWith('ord-sub', 'u1');
   });
 });

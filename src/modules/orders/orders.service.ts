@@ -12,10 +12,17 @@ import {
   CustomerKpDecision,
   LegalType,
   OrderStatus,
+  PricingIncoterm,
   Prisma,
   UserRole,
 } from '@prisma/client';
-import { orderItemSnapshotMetaRows } from '@win-win/order-item-snapshot';
+import {
+  isOrderLineRub,
+  orderItemSnapshotMetaRows,
+  orderLinePriceCurrencyFromSnapshot,
+  withOrderLinePriceMeta,
+  type OrderLinePriceCurrency,
+} from '@win-win/order-item-snapshot';
 import { PrismaService } from '../../prisma/prisma.service';
 import { priceToNumber } from '../../meilisearch/product-search-doc';
 import { AuditService } from '../audit/audit.service';
@@ -60,21 +67,34 @@ type CpLineForOfferAgg = {
   quantity: number;
   offerUnitPrice: unknown;
   discountPercent: unknown | null;
+  snapshot?: unknown;
+};
+
+export type CommercialProposalOfferAgg = {
+  oldTotalRub: number;
+  newTotalRub: number;
+  oldTotalCny: number;
+  newTotalCny: number;
+  /** null — смешанные валюты, % бессмысленен. */
+  avgDiscountPercent: number | null;
 };
 
 /** Итоги последнего опубликованного КП для карточки списка заказов в ЛК. */
 function commercialProposalOfferFromLines(
   lines: CpLineForOfferAgg[] | null | undefined,
-): { oldTotalRub: number; newTotalRub: number; avgDiscountPercent: number } | null {
+): CommercialProposalOfferAgg | null {
   if (!lines?.length) return null;
-  let oldTotal = 0;
-  let newTotal = 0;
+  let oldRub = 0;
+  let newRub = 0;
+  let oldCny = 0;
+  let newCny = 0;
   let weightedDisc = 0;
+  let weightBase = 0;
+  const currencies = new Set<string>();
   for (const l of lines) {
     const unit = priceToNumber(l.offerUnitPrice);
     const qty = l.quantity;
     const base = unit * qty;
-    oldTotal += base;
     const discRaw = l.discountPercent;
     const disc =
       discRaw != null && discRaw !== ''
@@ -84,16 +104,41 @@ function commercialProposalOfferFromLines(
         : 0;
     const d = Number.isFinite(disc) ? disc : 0;
     const factor = 1 - Math.min(100, Math.max(0, d)) / 100;
-    newTotal += Math.round(unit * factor * qty * 100) / 100;
+    const after = Math.round(unit * factor * qty * 100) / 100;
+    const currency = orderLinePriceCurrencyFromSnapshot(l.snapshot);
+    if (base > 0) currencies.add(currency);
+    if (currency === 'CNY') {
+      oldCny += base;
+      newCny += after;
+    } else if (currency === 'RUB') {
+      oldRub += base;
+      newRub += after;
+    }
+    // UZS/KZT/BYN — не в *Rub/*Cny; карточка без КП берёт их из items.
     weightedDisc += base * d;
+    weightBase += base;
   }
-  oldTotal = Math.round(oldTotal * 100) / 100;
-  newTotal = Math.round(newTotal * 100) / 100;
+  oldRub = Math.round(oldRub * 100) / 100;
+  newRub = Math.round(newRub * 100) / 100;
+  oldCny = Math.round(oldCny * 100) / 100;
+  newCny = Math.round(newCny * 100) / 100;
+  const mixed = currencies.size > 1;
   return {
-    oldTotalRub: oldTotal,
-    newTotalRub: newTotal,
-    avgDiscountPercent: oldTotal > 0 ? weightedDisc / oldTotal : 0,
+    oldTotalRub: oldRub,
+    newTotalRub: newRub,
+    oldTotalCny: oldCny,
+    newTotalCny: newCny,
+    avgDiscountPercent: mixed || !(weightBase > 0) ? null : weightedDisc / weightBase,
   };
+}
+
+function formatUnitMoneyLabel(amount: number, currency: OrderLinePriceCurrency): string {
+  if (!(amount > 0)) return '—';
+  return new Intl.NumberFormat('ru-RU', {
+    style: 'currency',
+    currency,
+    maximumFractionDigits: 0,
+  }).format(amount);
 }
 
 export type AdminOrdersListBucket = 'new' | 'active' | 'completed';
@@ -168,6 +213,8 @@ export class OrdersService {
             orderBy: { sortOrder: 'asc' },
             select: {
               quantity: true,
+              price: true,
+              incoterm: true,
               snapshot: true,
               product: {
                 select: {
@@ -192,6 +239,7 @@ export class OrdersService {
                   offerUnitPrice: true,
                   discountPercent: true,
                   deliveryEta: true,
+                  snapshot: true,
                 },
               },
             },
@@ -942,26 +990,31 @@ export class OrdersService {
     }
   }
 
-  private resolveUnitPriceRub(
+  private resolveUnitAmount(
     userId: string,
     productId: string,
     productVariantId: string | null,
     snapshot: Record<string, unknown> | null,
     market?: string | null,
-  ): Promise<number> {
-    return this.tierPricing.resolveOrderLineUnitPriceRub(
+    incoterm: 'EXW' | 'DDP' = 'DDP',
+  ): Promise<{ amount: number; incoterm: 'EXW' | 'DDP'; currency: OrderLinePriceCurrency }> {
+    return this.tierPricing.resolveOrderLineUnitAmount(
       userId,
       productId,
       productVariantId,
       snapshot,
       market,
+      incoterm,
     );
   }
 
-  private formatPriceLabel(unitRub: number, snapshot: Record<string, unknown> | null): string {
-    if (unitRub > 0) {
-      return new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 }).format(unitRub) + ' ₽';
-    }
+  private formatPriceLabel(
+    unitAmount: number,
+    snapshot: Record<string, unknown> | null,
+    currency: OrderLinePriceCurrency,
+  ): string {
+    if (unitAmount > 0) return formatUnitMoneyLabel(unitAmount, currency);
+    if (currency !== 'RUB') return '—';
     const min = snapshot?.catalogPriceMinRub;
     const max = snapshot?.catalogPriceMaxRub;
     if (
@@ -979,16 +1032,19 @@ export class OrdersService {
     return '—';
   }
 
+  /** `Order.totalAmount` — только DDP в ₽; EXW ¥ и DDP вне РФ не входят. */
   private async recalcDraftTotal(
     orderId: string,
     db: Pick<PrismaService, 'orderItem' | 'order'> = this.prisma,
   ) {
     const items = await db.orderItem.findMany({
       where: { orderId },
-      select: { price: true, quantity: true },
+      select: { price: true, quantity: true, incoterm: true, snapshot: true },
     });
     let sum = 0;
     for (const it of items) {
+      if (it.incoterm === PricingIncoterm.EXW) continue;
+      if (!isOrderLineRub(it.snapshot)) continue;
       sum += Number(it.price) * it.quantity;
     }
     await db.order.update({
@@ -1006,15 +1062,20 @@ export class OrdersService {
     order: Prisma.OrderGetPayload<{ include: ReturnType<OrdersService['draftInclude']> }>,
   ) {
     const snap = (row: { snapshot: unknown }) => (row.snapshot && typeof row.snapshot === 'object' ? row.snapshot as Record<string, unknown> : null);
+    let totalCny = 0;
     const lines = order.items.map((it) => {
       const s = snap(it);
       const name =
         (s?.productName && typeof s.productName === 'string' && s.productName.trim()) ||
         it.product.name.trim() ||
         'Товар';
-      const unitRub = Number(it.price);
-      const price = this.formatPriceLabel(unitRub, s);
-      const lineTotalRub = unitRub > 0 ? unitRub * it.quantity : null;
+      const unitAmount = Number(it.price);
+      const isExw = it.incoterm === PricingIncoterm.EXW;
+      const currency = orderLinePriceCurrencyFromSnapshot(s ?? { incoterm: isExw ? 'EXW' : 'DDP' });
+      const price = this.formatPriceLabel(unitAmount, s, currency);
+      const lineTotal = unitAmount > 0 ? unitAmount * it.quantity : null;
+      if (currency === 'CNY' && lineTotal != null) totalCny += lineTotal;
+      const isRub = currency === 'RUB';
       const imageUrl =
         (s?.imageUrl && typeof s.imageUrl === 'string' && s.imageUrl.trim()) || it.product.images[0]?.url || null;
       return {
@@ -1028,8 +1089,12 @@ export class OrdersService {
         unit: it.unit || 'шт',
         productVariantId: it.productVariantId,
         imageUrl,
-        priceRubPerUnit: unitRub > 0 ? unitRub : null,
-        lineTotalRub,
+        incoterm: isExw ? 'EXW' : 'DDP',
+        currency,
+        priceRubPerUnit: isRub && unitAmount > 0 ? unitAmount : null,
+        priceCnyPerUnit: currency === 'CNY' && unitAmount > 0 ? unitAmount : null,
+        lineTotalRub: isRub ? lineTotal : null,
+        lineTotalCny: currency === 'CNY' ? lineTotal : null,
       };
     });
     return {
@@ -1038,6 +1103,7 @@ export class OrdersService {
       deliveryAddress: order.deliveryAddress ?? '',
       comment: order.comment ?? '',
       totalRub: Number(order.totalAmount),
+      totalCny: Math.round(totalCny * 100) / 100,
       lines,
     };
   }
@@ -1060,15 +1126,25 @@ export class OrdersService {
     const qty = dto.quantity != null && Number.isFinite(dto.quantity) ? Math.floor(dto.quantity) : 1;
     if (qty < 1) throw new BadRequestException('Некорректное количество');
     await this.validateProductLine(dto.productId, dto.productVariantId);
-    const snapshot = (dto.snapshot ?? {}) as Record<string, unknown>;
+    const incoterm: 'EXW' | 'DDP' = dto.incoterm === 'EXW' ? 'EXW' : 'DDP';
+    const snapshotIn = (dto.snapshot ?? {}) as Record<string, unknown>;
     const variantId = dto.productVariantId?.trim() || null;
-    const unitRub = await this.resolveUnitPriceRub(
+    const { amount, currency } = await this.resolveUnitAmount(
       userId,
       dto.productId,
       variantId,
-      snapshot,
+      snapshotIn,
       dto.market,
+      incoterm,
     );
+    if (!(amount > 0)) {
+      throw new BadRequestException(
+        incoterm === 'EXW'
+          ? 'Нет цены EXW для этого варианта — нужна себестоимость в юанях'
+          : 'Нет цены DDP для этого рынка',
+      );
+    }
+    const snapshot = withOrderLinePriceMeta(snapshotIn, incoterm, currency);
     const order = await this.findOrCreateDraftOrder(userId);
     const maxSort = await this.prisma.orderItem.aggregate({
       where: { orderId: order.id },
@@ -1084,7 +1160,8 @@ export class OrdersService {
         unit: (dto.unit?.trim() || 'шт').slice(0, 32),
         sortOrder,
         snapshot: snapshot as Prisma.InputJsonValue,
-        price: new Prisma.Decimal(unitRub.toFixed(2)),
+        incoterm: incoterm === 'EXW' ? PricingIncoterm.EXW : PricingIncoterm.DDP,
+        price: new Prisma.Decimal(amount.toFixed(2)),
       },
     });
     await this.recalcDraftTotal(order.id);
@@ -1158,6 +1235,13 @@ export class OrdersService {
       if (!orderAfter || orderAfter.items.length === 0) {
         throw new BadRequestException('Добавьте хотя бы один товар в заказ');
       }
+      for (const it of orderAfter.items) {
+        if (!(Number(it.price) > 0)) {
+          throw new BadRequestException(
+            'В заказе есть позиции без цены — удалите их или дождитесь расчёта',
+          );
+        }
+      }
 
       const name = orderAfter.customerName?.trim();
       const addr = orderAfter.deliveryAddress?.trim();
@@ -1166,12 +1250,26 @@ export class OrdersService {
 
       await this.recalcDraftTotal(orderAfter.id, tx);
 
+      let exwLineCount = 0;
+      let totalCny = 0;
+      for (const it of orderAfter.items) {
+        if (it.incoterm !== PricingIncoterm.EXW) continue;
+        exwLineCount += 1;
+        totalCny += Number(it.price) * it.quantity;
+      }
+      totalCny = Math.round(totalCny * 100) / 100;
+
       const updated = await tx.order.update({
         where: { id: order.id },
         data: { status: OrderStatus.PENDING_APPROVAL },
         include: this.draftInclude(),
       });
-      return { updated, itemCount: orderAfter.items.length };
+      return {
+        updated,
+        itemCount: orderAfter.items.length,
+        exwLineCount,
+        totalCny,
+      };
     });
 
     await this.audit.log({
@@ -1183,6 +1281,8 @@ export class OrdersService {
       metadata: {
         to: OrderStatus.PENDING_APPROVAL,
         itemCount: result.itemCount,
+        exwLineCount: result.exwLineCount,
+        totalCny: result.totalCny,
         partialSubmit: Boolean(lineIdsFilter),
       },
     });

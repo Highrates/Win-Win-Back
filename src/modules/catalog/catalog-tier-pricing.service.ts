@@ -8,7 +8,13 @@ import {
 import { UserGroupProfileResolverService } from '../user-group-profiles/user-group-profile-resolver.service';
 import { calcMskAndRetailRub, type PricingProfileCalcInput } from './pricing-calculation';
 import { PricingAdminService } from './pricing-admin.service';
-import { exwYuan, parsePricingMarket, type PricingMarketCode } from './pricing-markets';
+import {
+  exwYuan,
+  parsePricingMarket,
+  PRICING_MARKET_META,
+  type PricingMarketCode,
+} from './pricing-markets';
+import type { OrderLinePriceCurrency } from '@win-win/order-item-snapshot';
 
 type VariantForTier = {
   price: Prisma.Decimal;
@@ -155,7 +161,107 @@ export class CatalogTierPricingService {
   }
 
   /**
-   * Цена строки черновика заказа: tier для FORMULA, фиксируется в `OrderItem.price`.
+   * Цена строки черновика заказа.
+   * DDP РФ → ₽; DDP вне РФ → валюта рынка (живой quote, не колонка ₽);
+   * EXW → ¥ (себес × наценка EXW-профиля), как PDP.
+   */
+  async resolveOrderLineUnitAmount(
+    userId: string,
+    productId: string,
+    productVariantId: string | null,
+    snapshot: Record<string, unknown> | null,
+    marketRaw?: string | null,
+    incoterm: 'EXW' | 'DDP' = 'DDP',
+  ): Promise<{ amount: number; incoterm: 'EXW' | 'DDP'; currency: OrderLinePriceCurrency }> {
+    const market = parsePricingMarket(marketRaw);
+    if (incoterm === 'EXW') {
+      const amount = await this.resolveOrderLineUnitPriceCny(
+        productId,
+        productVariantId,
+        snapshot,
+        marketRaw,
+      );
+      return { amount, incoterm: 'EXW', currency: 'CNY' };
+    }
+    const amount = await this.resolveOrderLineUnitPriceRub(
+      userId,
+      productId,
+      productVariantId,
+      snapshot,
+      marketRaw,
+    );
+    const currency: OrderLinePriceCurrency =
+      market === 'RU' ? 'RUB' : PRICING_MARKET_META[market].currency;
+    return { amount, incoterm: 'DDP', currency };
+  }
+
+  /** EXW ¥ за единицу — тот же путь, что PDP `quoteVariantsForMarket`. */
+  async resolveOrderLineUnitPriceCny(
+    productId: string,
+    productVariantId: string | null,
+    snapshot: Record<string, unknown> | null,
+    marketRaw?: string | null,
+  ): Promise<number> {
+    const variantSelect = {
+      price: true,
+      priceMode: true,
+      costPriceCny: true,
+      weightKg: true,
+      volumeLiters: true,
+      product: {
+        select: {
+          categoryId: true,
+          productCategories: { select: { categoryId: true } },
+        },
+      },
+    } as const;
+
+    const market = parsePricingMarket(marketRaw);
+    const exwForVariant = async (
+      variant: VariantForTier & {
+        product: { categoryId: string; productCategories: { categoryId: string }[] };
+      },
+    ): Promise<number> => {
+      const [quote] = await this.quoteVariantsForMarket(
+        market,
+        variant.product.categoryId,
+        variant.product.productCategories,
+        [variant],
+      );
+      const exw = quote?.exwCny;
+      return exw != null && exw > 0 ? exw : 0;
+    };
+
+    if (productVariantId) {
+      const v = await this.prisma.productVariant.findFirst({
+        where: { id: productVariantId, productId, isActive: true },
+        select: variantSelect,
+      });
+      if (v) {
+        const unit = await exwForVariant(v);
+        if (unit > 0) return unit;
+      }
+    }
+
+    const snapExw = snapshot?.exwCny;
+    if (typeof snapExw === 'number' && Number.isFinite(snapExw) && snapExw > 0) {
+      return snapExw;
+    }
+
+    const def = await this.prisma.productVariant.findFirst({
+      where: { productId, isActive: true },
+      orderBy: [{ isDefault: 'desc' }, { sortOrder: 'asc' }],
+      select: variantSelect,
+    });
+    if (def) {
+      const unit = await exwForVariant(def);
+      if (unit > 0) return unit;
+    }
+    return 0;
+  }
+
+  /**
+   * DDP ₽ строки черновика: tier для FORMULA, фиксируется в `OrderItem.price`.
    */
   async resolveOrderLineUnitPriceRub(
     userId: string,
@@ -185,15 +291,19 @@ export class CatalogTierPricingService {
       },
     ): Promise<number> => {
       const stored = priceToNumber(variant.price);
-      if (market !== 'RU') return stored > 0 ? stored : 0;
-      const [displayPrice] = await this.resolveVariantDisplayPricesForUser(
-        userId,
+      const [quote] = await this.quoteVariantsForMarket(
+        market,
         variant.product.categoryId,
         variant.product.productCategories,
         [variant],
       );
-      const [quote] = await this.quoteVariantsForMarket(
-        market,
+      // Вне РФ: только живой DDP рынка (валюта профиля), не колонка ₽ РФ.
+      if (market !== 'RU') {
+        const ddp = quote?.ddpAmount;
+        return ddp != null && ddp > 0 ? ddp : 0;
+      }
+      const [displayPrice] = await this.resolveVariantDisplayPricesForUser(
+        userId,
         variant.product.categoryId,
         variant.product.productCategories,
         [variant],

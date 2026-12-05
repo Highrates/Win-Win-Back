@@ -23,6 +23,11 @@ export class AddOrderPreparationLineDto {
   @IsIn(['RU', 'UZ', 'KZ', 'BY'])
   market?: 'RU' | 'UZ' | 'KZ' | 'BY';
 
+  /** EXW — цена строки в ¥; DDP (по умолчанию) — в ₽. */
+  @IsOptional()
+  @IsIn(['EXW', 'DDP'])
+  incoterm?: 'EXW' | 'DDP';
+
   @IsOptional()
   @IsObject()
   snapshot?: Record<string, unknown>;

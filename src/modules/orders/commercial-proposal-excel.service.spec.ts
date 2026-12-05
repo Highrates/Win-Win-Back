@@ -130,6 +130,7 @@ describe('CommercialProposalService.importExcelToDraft', () => {
           extraLogisticsRub: 141000,
         },
       }),
+      findDefaultProfile: vi.fn().mockResolvedValue({ markupPct: { toNumber: () => 20 } }),
     };
 
     svc = new CommercialProposalService(
@@ -188,6 +189,82 @@ describe('CommercialProposalService.importExcelToDraft', () => {
     expect(savedLines[0]!.quantity).toBe(3);
     expect(savedLines[1]!.quantity).toBe(1); // unmatched line unchanged
     expect(savedLines[0]!.offerUnitPrice).toBeGreaterThan(0); // CNY→RUB
+    expect(savedLines[0]!.offerUnitPrice).not.toBe(100);
+  });
+
+  it('EXW-строка: ¥ из Excel пишется в offer без CNY→RUB', async () => {
+    prisma.commercialProposal.findFirst.mockResolvedValue({
+      id: 'draft-1',
+      orderId: 'ord1',
+      versionNumber: 0,
+      status: CommercialProposalStatus.DRAFT,
+      publishedAt: null,
+      publishedByUserId: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      lines: [
+        {
+          ...draftLines[0],
+          offerUnitPrice: 1200,
+          snapshot: {
+            productName: 'Chair',
+            weightKg: 10,
+            volumeLiters: 0.2,
+            incoterm: 'EXW',
+            priceCurrency: 'CNY',
+          },
+        },
+      ],
+    });
+    vi.spyOn(svc, 'getDraft').mockResolvedValue({
+      id: 'draft-1',
+      orderId: 'ord1',
+      versionNumber: 0,
+      status: 'DRAFT',
+      publishedAt: null,
+      publishedByUserId: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      lines: [
+        {
+          id: 'line-1',
+          sourceOrderItemId: 'oi-1',
+          sortOrder: 0,
+          productId: 'p1',
+          productVariantId: null,
+          quantity: 2,
+          unit: 'шт',
+          snapshot: {
+            productName: 'Chair',
+            weightKg: 10,
+            volumeLiters: 0.2,
+            incoterm: 'EXW',
+            priceCurrency: 'CNY',
+          },
+          offerUnitPrice: 1200,
+          discountPercent: null,
+          deliveryEta: null,
+          lineNote: null,
+        },
+      ],
+    } as never);
+
+    const result = await svc.importExcelToDraft('ord1', {
+      buffer: Buffer.from('x'),
+      originalname: 'a.xlsx',
+      mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    } as Express.Multer.File);
+
+    expect(putDraftSpy).toHaveBeenCalled();
+    const savedLines = putDraftSpy.mock.calls[0]![1];
+    expect(savedLines[0]!.offerUnitPrice).toBe(100);
+    expect(
+      result.changes.some(
+        (c) =>
+          c.fields.some((f) => f.field === 'unitPriceCny' && f.before === 1200 && f.after === 100) &&
+          !c.fields.some((f) => f.field === 'offerUnitPriceRub'),
+      ),
+    ).toBe(true);
   });
 
   it('creates draft once when missing, then merges (mode=created)', async () => {

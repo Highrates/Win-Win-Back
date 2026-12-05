@@ -65,10 +65,13 @@ export type PartnerProgramSummaryDto = {
   linesMayBeIncomplete: boolean;
 };
 
-/** Сумма строк заказа. `price` — DDP в рублях, не EXW витрины. */
-function catalogTotalFromItems(items: { price: Prisma.Decimal; quantity: number }[]): Prisma.Decimal {
+/** Сумма строк заказа для начислений: только DDP ₽ (EXW ¥ не входят). */
+export function catalogTotalFromItems(
+  items: { price: Prisma.Decimal; quantity: number; incoterm?: string | null }[],
+): Prisma.Decimal {
   let sum = new Prisma.Decimal(0);
   for (const it of items) {
+    if (it.incoterm === 'EXW') continue;
     sum = sum.add(new Prisma.Decimal(it.price).mul(Math.max(1, it.quantity)));
   }
   return sum;
@@ -174,7 +177,7 @@ export class ReferralsService {
     const ownOrderCfg = await this.orderSettings.getResolved(userId);
     const ownOrders = await this.prisma.order.findMany({
       where: { userId, status: OrderStatus.COMPLETED },
-      include: { items: { select: { price: true, quantity: true } } },
+      include: { items: { select: { price: true, quantity: true, incoterm: true } } },
       orderBy: { updatedAt: 'desc' },
       take: PARTNER_PROGRAM_SUMMARY_ORDERS_TAKE,
     });
@@ -369,7 +372,7 @@ export class ReferralsService {
               userId: { in: buyerIds },
               status: { not: OrderStatus.DRAFT },
             },
-            include: { items: { select: { price: true, quantity: true } } },
+            include: { items: { select: { price: true, quantity: true, incoterm: true } } },
             orderBy: { updatedAt: 'desc' },
             take: PARTNER_PROGRAM_SUMMARY_ORDERS_TAKE,
           })
@@ -468,7 +471,7 @@ export class ReferralsService {
   async ensureRewardsForCompletedOrder(orderId: string): Promise<void> {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      include: { items: { select: { price: true, quantity: true } } },
+      include: { items: { select: { price: true, quantity: true, incoterm: true } } },
     });
     if (!order || order.status !== OrderStatus.COMPLETED) return;
 

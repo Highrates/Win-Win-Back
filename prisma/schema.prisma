@@ -1164,6 +1164,8 @@ model OrderItem {
   /// Снимок строки (как в проекте комплектации): название, модификация, материалы, картинка, диапазон цен
   snapshot  Json?
   sortOrder Int     @default(0)
+  /// EXW → `price` в ¥; DDP → `price` в ₽. FCA в заказах не используется.
+  incoterm  PricingIncoterm @default(DDP)
   price     Decimal @db.Decimal(12, 2)
 }
 

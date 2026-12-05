@@ -9,8 +9,14 @@ import { ConfigService } from '@nestjs/config';
 import {
   CommercialProposalStatus,
   OrderStatus,
+  PricingIncoterm,
   Prisma,
 } from '@prisma/client';
+import {
+  orderLinePriceCurrencyFromSnapshot,
+  withOrderLinePriceMeta,
+  type OrderLinePriceCurrency,
+} from '@win-win/order-item-snapshot';
 import {
   KP_PUBLISH_ALLOWED_ORDER_STATUSES,
   KP_PUBLISH_NEXT_STATUSES,
@@ -144,6 +150,28 @@ export class CommercialProposalService {
       throw new BadRequestException(`Некорректные ¥ / вес / объём для расчёта цены в ₽${where}`);
     }
     return fwd.retailRub;
+  }
+
+  /** EXW-строка: `offerUnitPrice` / `OrderItem.price` уже в ¥. */
+  private isExwCnyLine(snapshot: unknown, incoterm?: PricingIncoterm | null): boolean {
+    if (incoterm === PricingIncoterm.EXW) return true;
+    return orderLinePriceCurrencyFromSnapshot(snapshot) === 'CNY';
+  }
+
+  /** Для PI Excel: EXW → ¥ из цены строки; DDP → пусто (поставщику без ₽→¥). */
+  private unitPriceCnyForExcelExport(
+    amount: unknown,
+    snapshot: unknown,
+    incoterm?: PricingIncoterm | null,
+  ): number | null {
+    if (!this.isExwCnyLine(snapshot, incoterm)) return null;
+    const n =
+      typeof amount === 'number'
+        ? amount
+        : amount != null && typeof (amount as { toNumber?: () => number }).toNumber === 'function'
+          ? (amount as { toNumber: () => number }).toNumber()
+          : Number(amount);
+    return Number.isFinite(n) && n > 0 ? n : null;
   }
 
   /**
@@ -533,21 +561,32 @@ export class CommercialProposalService {
       snapshot: Prisma.JsonValue | null;
       price: Prisma.Decimal;
       sortOrder: number;
+      incoterm?: PricingIncoterm;
     }[],
   ) {
-    return items.map((it, idx) => ({
-      sourceOrderItemId: it.id,
-      sortOrder: it.sortOrder ?? idx,
-      productId: it.productId,
-      productVariantId: it.productVariantId,
-      quantity: it.quantity,
-      unit: it.unit || 'шт',
-      snapshot: (it.snapshot ?? Prisma.JsonNull) as Prisma.InputJsonValue,
-      offerUnitPrice: it.price,
-      discountPercent: null as Prisma.Decimal | null,
-      deliveryEta: null as string | null,
-      lineNote: null as string | null,
-    }));
+    return items.map((it, idx) => {
+      const incoterm: 'EXW' | 'DDP' = it.incoterm === PricingIncoterm.EXW ? 'EXW' : 'DDP';
+      const baseSnap =
+        it.snapshot && typeof it.snapshot === 'object' && !Array.isArray(it.snapshot)
+          ? (it.snapshot as Record<string, unknown>)
+          : null;
+      const currency: OrderLinePriceCurrency =
+        incoterm === 'EXW' ? 'CNY' : orderLinePriceCurrencyFromSnapshot(baseSnap);
+      const snapshot = withOrderLinePriceMeta(baseSnap, incoterm, currency);
+      return {
+        sourceOrderItemId: it.id,
+        sortOrder: it.sortOrder ?? idx,
+        productId: it.productId,
+        productVariantId: it.productVariantId,
+        quantity: it.quantity,
+        unit: it.unit || 'шт',
+        snapshot: snapshot as Prisma.InputJsonValue,
+        offerUnitPrice: it.price,
+        discountPercent: null as Prisma.Decimal | null,
+        deliveryEta: null as string | null,
+        lineNote: null as string | null,
+      };
+    });
   }
 
   async initDraft(orderId: string, fromPublishedProposalId?: string) {
@@ -834,7 +873,7 @@ export class CommercialProposalService {
   ): Promise<{ buffer: Buffer; filename: string }> {
     const order = await this.assertOrderForKp(orderId);
     const display = formatDisplayId(orderId);
-    // Export is a blank PI sheet for suppliers: no ₽→¥, no price fill.
+    // PI для поставщиков: DDP без ₽→¥ (цена пустая); EXW — ¥ из цены строки.
     // Missing weight/volume/dims stay empty cells — never block download.
     let lines;
 
@@ -845,7 +884,7 @@ export class CommercialProposalService {
           itemId: it.id,
           productId: it.productId,
           quantity: it.quantity,
-          unitPriceCny: null,
+          unitPriceCny: this.unitPriceCnyForExcelExport(it.price, it.snapshot, it.incoterm),
           snapshot: it.snapshot,
           productName: it.product?.name,
         }),
@@ -858,7 +897,7 @@ export class CommercialProposalService {
           sourceOrderItemId: l.sourceOrderItemId,
           productId: l.productId,
           quantity: l.quantity,
-          unitPriceCny: null,
+          unitPriceCny: this.unitPriceCnyForExcelExport(l.offerUnitPrice, l.snapshot),
           snapshot: snapshotAsRecord(l.snapshot),
         }),
       );
@@ -872,7 +911,7 @@ export class CommercialProposalService {
           sourceOrderItemId: l.sourceOrderItemId,
           productId: l.productId,
           quantity: l.quantity,
-          unitPriceCny: null,
+          unitPriceCny: this.unitPriceCnyForExcelExport(l.offerUnitPrice, l.snapshot),
           snapshot: snapshotAsRecord(l.snapshot),
         }),
       );
@@ -956,24 +995,29 @@ export class CommercialProposalService {
       const volumeBefore = volumeM3FromOrderSnapshot(l.snapshot);
       const weight = patch.weightKg ?? weightFromSnapshot(mergedSnap);
       const volume = patch.volumeM3 ?? volumeM3FromOrderSnapshot(mergedSnap);
+      const lineIsExwCny = this.isExwCnyLine(l.snapshot);
       const price =
         patch.unitPrice != null && Number.isFinite(patch.unitPrice) && patch.unitPrice >= 0
-          ? this.cnyToRubForImport(calcIn, patch.unitPrice, weight, volume, label, exwMarkupPct)
+          ? lineIsExwCny
+            ? patch.unitPrice
+            : this.cnyToRubForImport(calcIn, patch.unitPrice, weight, volume, label, exwMarkupPct)
           : l.offerUnitPrice;
 
       const fields: PiExcelLineChange['fields'] = [];
       pushFieldChange(fields, 'quantity', l.quantity, qty);
-      // Excel col F is CNY — show ¥ before/after first; ₽ only as converted "after".
+      // Excel col F is CNY. EXW-строка: offer уже ¥ — без конвертации в ₽.
       if (patch.unitPrice != null && Number.isFinite(patch.unitPrice)) {
-        const beforeCny = this.rubToCnyForExcel(
-          calcIn,
-          l.offerUnitPrice,
-          weightBefore,
-          volumeBefore,
-          exwMarkupPct,
-        );
+        const beforeCny = lineIsExwCny
+          ? l.offerUnitPrice
+          : this.rubToCnyForExcel(
+              calcIn,
+              l.offerUnitPrice,
+              weightBefore,
+              volumeBefore,
+              exwMarkupPct,
+            );
         pushFieldChange(fields, 'unitPriceCny', beforeCny, patch.unitPrice);
-        if (price !== l.offerUnitPrice) {
+        if (!lineIsExwCny && price !== l.offerUnitPrice) {
           pushFieldChange(fields, 'offerUnitPriceRub', null, price);
         }
       }
