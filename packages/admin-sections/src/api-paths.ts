@@ -27,6 +27,8 @@ export function resolveAdminSectionFromApiPath(pathOnly: string): AdminApiAccess
   if (p.includes('/sourcing-requests/admin')) return 'orders';
   if (p.includes('/orders/admin')) return 'orders';
 
+  if (p.includes('/support-chat/admin')) return 'support';
+
   if (p.includes('/audit/admin')) return 'journal';
 
   if (p.includes('/blog/admin')) return 'blog';

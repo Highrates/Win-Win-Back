@@ -164,7 +164,7 @@ export class OrderChatService {
   private mapMessage(m: {
     id: string;
     conversationId: string;
-    authorUserId: string;
+    authorUserId: string | null;
     authorRole: ChatMessageAuthorRole;
     body: string;
     deletedAt: Date | null;
@@ -181,18 +181,23 @@ export class OrderChatService {
       staffDisplayName: string | null;
       staffAvatarUrl: string | null;
       profile: { firstName: string | null; lastName: string | null; avatarUrl: string | null } | null;
-    };
+    } | null;
   }): OrderChatMessageOut {
     const deleted = !!m.deletedAt;
-    const authorLabel = this.labelAuthor(m.authorRole, m.author);
+    const authorFallback = {
+      email: null as string | null,
+      staffDisplayName: null as string | null,
+      profile: null as { firstName: string | null; lastName: string | null } | null,
+    };
+    const authorLabel = this.labelAuthor(m.authorRole, m.author ?? authorFallback);
     const rawAvatar =
       m.authorRole === ChatMessageAuthorRole.STAFF
-        ? m.author.staffAvatarUrl?.trim()
-        : m.author.profile?.avatarUrl?.trim();
+        ? m.author?.staffAvatarUrl?.trim()
+        : m.author?.profile?.avatarUrl?.trim();
     return {
       id: m.id,
       conversationId: m.conversationId,
-      authorUserId: m.authorUserId,
+      authorUserId: m.authorUserId ?? '',
       authorRole: m.authorRole,
       authorLabel,
       authorAvatarUrl: rawAvatar && rawAvatar.length > 0 ? rawAvatar : null,

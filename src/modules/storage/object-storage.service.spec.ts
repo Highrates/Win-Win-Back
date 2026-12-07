@@ -73,4 +73,27 @@ describe('ObjectStorageService private bucket', () => {
     expect(obj?.contentLength).toBe(1);
     expect(send.mock.calls.map(([cmd]) => (cmd as GetObjectCommand).input.Bucket)).toEqual(['priv', 'pub']);
   });
+
+  it('openObjectStream rejects keys that escape above storage root (no S3 call)', async () => {
+    const send = vi.spyOn(S3Client.prototype, 'send');
+    const storage = makeService();
+    await expect(storage.openObjectStream('../etc/passwd')).resolves.toBeNull();
+    await expect(storage.openObjectStream('..\\etc\\passwd')).resolves.toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('openObjectStream uses normalized key for S3 GetObject', async () => {
+    const send = vi
+      .spyOn(S3Client.prototype, 'send')
+      .mockResolvedValueOnce({
+        Body: Readable.from(['x']),
+        ContentType: 'application/pdf',
+        ContentLength: 1,
+      } as never);
+    const storage = makeService();
+    await storage.openObjectStream('objects/chat/orders/o1/./a.pdf');
+    expect((send.mock.calls[0][0] as GetObjectCommand).input.Key).toBe(
+      'objects/chat/orders/o1/a.pdf',
+    );
+  });
 });

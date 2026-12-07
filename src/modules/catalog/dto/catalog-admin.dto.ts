@@ -169,6 +169,12 @@ export class CreateBrandAdminDto {
   catalogPdfUrl?: string | null;
 
   @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  catalogPdfUrls?: string[];
+
+  @IsOptional()
   @IsString()
   @MaxLength(500)
   siteUrl?: string | null;
@@ -235,6 +241,12 @@ export class UpdateBrandAdminDto {
   @IsOptional()
   @IsString()
   catalogPdfUrl?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  catalogPdfUrls?: string[];
 
   @IsOptional()
   @IsString()

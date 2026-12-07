@@ -7,6 +7,7 @@ export const ADMIN_SECTION_IDS = [
   'catalog',
   'brands',
   'orders',
+  'support',
   'applications',
   'clients',
   'objects',

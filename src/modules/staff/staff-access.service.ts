@@ -173,4 +173,30 @@ export class StaffAccessService {
     });
     return [...new Set(rows.map((r) => r.email!.trim()).filter(Boolean))];
   }
+
+  async listSupportNotifyStaffEmails(): Promise<string[]> {
+    const rows = await this.prisma.user.findMany({
+      where: {
+        isActive: true,
+        email: { not: null },
+        OR: [
+          { role: UserRole.ADMIN },
+          {
+            role: UserRole.MODERATOR,
+            adminSections: { has: 'support' },
+          },
+        ],
+      },
+      select: { email: true },
+    });
+    return [...new Set(rows.map((r) => r.email!.trim()).filter(Boolean))];
+  }
+
+  async resolveSupportNotifyRecipients(
+    envValue: string | null | undefined,
+  ): Promise<{ emails: string[]; source: 'env' | 'staff' }> {
+    const fromEnv = [...new Set((envValue ?? '').split(/[,;]/).map((s) => s.trim()).filter(Boolean))];
+    if (fromEnv.length) return { emails: fromEnv, source: 'env' };
+    return { emails: await this.listSupportNotifyStaffEmails(), source: 'staff' };
+  }
 }

@@ -294,6 +294,36 @@ export class MailService {
     if (sent) this.logger.log(`Chat notify (staff, ${params.kind ?? 'order'}) sent to ${sent} recipient(s)`);
   }
 
+  async sendSupportChatNotifyStaff(params: {
+    recipients: string[];
+    conversationId: string;
+    contactName: string | null;
+    snippet: string;
+    adminUrl: string;
+  }): Promise<void> {
+    const sent = await this.sendNotification(params.recipients, 'staff_support_chat_message', {
+      'support.id': params.conversationId.slice(0, 8),
+      'support.contact': params.contactName?.trim() || null,
+      'chat.snippet': params.snippet,
+      'admin.url': params.adminUrl,
+    });
+    if (sent) this.logger.log(`Support-chat notify (staff) sent to ${sent} recipient(s)`);
+  }
+
+  async sendSupportChatNotifyCustomer(params: {
+    to: string;
+    customerName: string | null;
+    snippet: string;
+    chatUrl: string;
+  }): Promise<void> {
+    const sent = await this.sendNotification(params.to, 'support_chat_reply', {
+      'customer.greeting': customerGreeting(params.customerName),
+      'chat.snippet': params.snippet,
+      'chat.url': params.chatUrl,
+    });
+    if (sent) this.logger.log(`Support-chat notify (customer) sent to ${params.to}`);
+  }
+
   /** Уведомление о новой заявке на заказ (отправка на согласование). Те же получатели, что и для чата: `ORDER_CHAT_STAFF_EMAIL`. */
   async sendOrderSubmittedPendingApprovalStaff(params: {
     recipients: string[];

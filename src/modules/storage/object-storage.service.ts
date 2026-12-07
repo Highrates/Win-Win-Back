@@ -18,7 +18,7 @@ import { createReadStream } from 'fs';
 import { copyFile, mkdir, readdir, stat, unlink, writeFile } from 'fs/promises';
 import { dirname, join, resolve, sep } from 'path';
 import { Readable } from 'stream';
-import { isPrivateObjectKey } from './private-objects';
+import { isPrivateObjectKey, normalizeObjectStorageKey } from './private-objects';
 
 export type StoredObjectStream = {
   body: Readable;
@@ -320,7 +320,8 @@ export class ObjectStorageService {
 
   /** Поток объекта для отдачи через API (приватное скачивание); null — объекта нет. */
   async openObjectStream(key: string): Promise<StoredObjectStream | null> {
-    const k = key.replace(/^\/+/, '');
+    const k = normalizeObjectStorageKey(key);
+    if (!k) return null;
     if (this.isS3Ready()) {
       const fromBucket = async (bucket: string): Promise<StoredObjectStream | null> => {
         try {
@@ -345,7 +346,8 @@ export class ObjectStorageService {
     if (this.usesLocalDisk()) {
       const root = resolve(this.localUploadRoot());
       const full = resolve(root, k);
-      if (!full.startsWith(root + sep)) return null;
+      // Не только startsWith(root): `..` внутри ключа + resolve не должен выйти из upload root.
+      if (full !== root && !full.startsWith(root + sep)) return null;
       try {
         const st = await stat(full);
         if (!st.isFile()) return null;

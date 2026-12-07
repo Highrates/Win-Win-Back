@@ -10,5 +10,6 @@ import { PrivateFilesService } from './private-files.service';
   imports: [PrismaModule, StorageModule, StaffModule, AuthModule],
   controllers: [PrivateFilesController],
   providers: [PrivateFilesService],
+  exports: [PrivateFilesService],
 })
 export class PrivateFilesModule {}

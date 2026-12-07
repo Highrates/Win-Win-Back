@@ -6,14 +6,20 @@ import { ObjectStorageService } from '../storage/object-storage.service';
 import { orderDocumentFilename } from '../orders/order-document-labels';
 import { openStoredFile, type StoredFileResponse } from '../storage/stored-file';
 
-export type PrivateFileViewer = { userId: string; role: string };
+/** Пользователь (JWT) и/или visitor SUPPORT-сессия. */
+export type PrivateFileViewer = {
+  userId?: string;
+  role?: string;
+  visitorId?: string;
+};
 
 type FileRef = { url: string; filename: string; mimeType: string | null };
 
 /**
  * Персональные файлы по составному id:
  * `chat:<attachmentId>`, `sourcing:<attachmentId|itemImageId>`, `order-doc:<documentId>`.
- * Покупатель — только свои; сотрудник с доступом к разделу «Заказы» — любые.
+ * Покупатель — свои ORDER/SOURCING/SUPPORT; гость — только свой SUPPORT (`visitorId`);
+ * staff `orders` — ORDER/SOURCING; staff `support` — SUPPORT (не пересекаются).
  * Чужой или несуществующий id — 404 без различия, чтобы не раскрывать наличие.
  */
 @Injectable()
@@ -30,9 +36,8 @@ export class PrivateFilesService {
     return openStoredFile(this.storage, ref);
   }
 
-  private async isStaff(viewer: PrivateFileViewer): Promise<boolean> {
-    if (viewer.role !== UserRole.ADMIN && viewer.role !== UserRole.MODERATOR) return false;
-    return this.staffAccess.canAccessOrdersSection(viewer.userId, viewer.role as UserRole);
+  private isStaffRole(role: string | undefined): boolean {
+    return role === UserRole.ADMIN || role === UserRole.MODERATOR;
   }
 
   private async find(viewer: PrivateFileViewer, fileRef: string): Promise<FileRef | null> {
@@ -41,23 +46,10 @@ export class PrivateFilesService {
     const type = fileRef.slice(0, sep);
     const id = fileRef.slice(sep + 1);
     if (!id) return null;
-    const staff = await this.isStaff(viewer);
-    const userId = viewer.userId;
 
     if (type === 'chat') {
-      const conversation: Prisma.ChatConversationWhereInput = {
-        AND: [
-          { OR: [{ retentionPurgesAt: null }, { retentionPurgesAt: { gt: new Date() } }] },
-          staff
-            ? {}
-            : {
-                OR: [
-                  { kind: ChatConversationKind.ORDER, order: { userId, status: { not: OrderStatus.DRAFT } } },
-                  { kind: ChatConversationKind.SOURCING, sourcingRequest: { userId } },
-                ],
-              },
-        ],
-      };
+      const conversation = await this.chatConversationAccess(viewer);
+      if (!conversation) return null;
       const a = await this.prisma.chatAttachment.findFirst({
         where: { id, message: { deletedAt: null, conversation } },
         select: { fileUrl: true, filename: true, mimeType: true },
@@ -65,15 +57,22 @@ export class PrivateFilesService {
       return a ? { url: a.fileUrl, filename: a.filename, mimeType: a.mimeType } : null;
     }
 
+    // sourcing / order-doc — только user JWT (не visitor)
+    if (!viewer.userId) return null;
+    const userId = viewer.userId;
+    const staffOrders =
+      this.isStaffRole(viewer.role) &&
+      (await this.staffAccess.canAccessOrdersSection(userId, viewer.role as UserRole));
+
     if (type === 'sourcing') {
       const a = await this.prisma.sourcingRequestAttachment.findFirst({
-        where: { id, ...(staff ? {} : { request: { userId } }) },
+        where: { id, ...(staffOrders ? {} : { request: { userId } }) },
         select: { url: true, filename: true, mimeType: true },
       });
       if (a) return { url: a.url, filename: a.filename, mimeType: a.mimeType };
 
       const img = await this.prisma.sourcingRequestItemImage.findFirst({
-        where: { id, ...(staff ? {} : { item: { request: { userId } } }) },
+        where: { id, ...(staffOrders ? {} : { item: { request: { userId } } }) },
         select: { url: true, filename: true, mimeType: true },
       });
       return img ? { url: img.url, filename: img.filename, mimeType: img.mimeType } : null;
@@ -81,12 +80,57 @@ export class PrivateFilesService {
 
     if (type === 'order-doc') {
       const d = await this.prisma.orderDocument.findFirst({
-        where: { id, ...(staff ? {} : { order: { userId, status: { not: OrderStatus.DRAFT } } }) },
+        where: {
+          id,
+          ...(staffOrders ? {} : { order: { userId, status: { not: OrderStatus.DRAFT } } }),
+        },
         select: { kind: true, url: true },
       });
       return d ? { url: d.url, filename: orderDocumentFilename(d.kind, d.url), mimeType: null } : null;
     }
 
     return null;
+  }
+
+  private async chatConversationAccess(
+    viewer: PrivateFileViewer,
+  ): Promise<Prisma.ChatConversationWhereInput | null> {
+    const retention: Prisma.ChatConversationWhereInput = {
+      OR: [{ retentionPurgesAt: null }, { retentionPurgesAt: { gt: new Date() } }],
+    };
+
+    const or: Prisma.ChatConversationWhereInput[] = [];
+
+    if (viewer.visitorId) {
+      or.push({ kind: ChatConversationKind.SUPPORT, visitorId: viewer.visitorId });
+    }
+
+    if (viewer.userId) {
+      const userId = viewer.userId;
+      or.push({
+        kind: ChatConversationKind.ORDER,
+        order: { userId, status: { not: OrderStatus.DRAFT } },
+      });
+      or.push({ kind: ChatConversationKind.SOURCING, sourcingRequest: { userId } });
+      or.push({ kind: ChatConversationKind.SUPPORT, userId });
+
+      if (this.isStaffRole(viewer.role)) {
+        const role = viewer.role as UserRole;
+        const [canOrders, canSupport] = await Promise.all([
+          this.staffAccess.canAccessOrdersSection(userId, role),
+          this.staffAccess.canAccessSection(userId, role, 'support'),
+        ]);
+        if (canOrders) {
+          or.push({ kind: ChatConversationKind.ORDER });
+          or.push({ kind: ChatConversationKind.SOURCING });
+        }
+        if (canSupport) {
+          or.push({ kind: ChatConversationKind.SUPPORT });
+        }
+      }
+    }
+
+    if (!or.length) return null;
+    return { AND: [retention, { OR: or }] };
   }
 }

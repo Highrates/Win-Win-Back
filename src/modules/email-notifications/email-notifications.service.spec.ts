@@ -40,7 +40,10 @@ describe('EmailNotificationsService', () => {
   };
   const audit = { log: vi.fn() };
   const config = { get: vi.fn() };
-  const staffAccess = { resolveOrderNotifyRecipients: vi.fn() };
+  const staffAccess = {
+    resolveOrderNotifyRecipients: vi.fn(),
+    resolveSupportNotifyRecipients: vi.fn(),
+  };
   let svc: EmailNotificationsService;
 
   beforeEach(() => {
@@ -50,6 +53,10 @@ describe('EmailNotificationsService', () => {
     prisma.user.findUnique.mockResolvedValue({ email: 'admin@test' });
     tx.emailNotificationTemplateRevision.findMany.mockResolvedValue([]);
     staffAccess.resolveOrderNotifyRecipients.mockResolvedValue({ emails: ['ops@test'], source: 'env' });
+    staffAccess.resolveSupportNotifyRecipients.mockResolvedValue({
+      emails: ['support@test'],
+      source: 'env',
+    });
     config.get.mockReturnValue('ops@test');
     svc = new EmailNotificationsService(prisma as never, audit as never, config as never, staffAccess as never);
   });
@@ -70,9 +77,14 @@ describe('EmailNotificationsService', () => {
         emails: ['ops@test'],
         source: 'env',
       });
+      expect(items.find((i) => i.eventKey === 'staff_support_chat_message')!.recipients).toEqual({
+        emails: ['support@test'],
+        source: 'env',
+      });
       expect(items.find((i) => i.eventKey === def.key)!.recipients).toBeNull();
       expect(staffAccess.resolveOrderNotifyRecipients).toHaveBeenCalledWith('ops@test');
       expect(staffAccess.resolveOrderNotifyRecipients).toHaveBeenCalledTimes(1);
+      expect(staffAccess.resolveSupportNotifyRecipients).toHaveBeenCalledTimes(1);
     });
 
     it('returns stored overrides and code defaults side by side', async () => {

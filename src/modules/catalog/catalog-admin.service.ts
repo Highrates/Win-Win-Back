@@ -104,6 +104,21 @@ export class CatalogAdminService {
     return urls.length ? urls : Prisma.JsonNull;
   }
 
+  /** Нормализация PDF-каталогов: массив + legacy `catalogPdfUrl` = первый. */
+  private normalizeCatalogPdfUrls(opts: {
+    urls?: string[] | null;
+    legacyUrl?: string | null;
+  }): { urls: string[]; first: string | null; json: Prisma.InputJsonValue | typeof Prisma.JsonNull } {
+    const fromArr = [...new Set((opts.urls ?? []).map((s) => s.trim()).filter(Boolean))];
+    const legacy = opts.legacyUrl?.trim() || '';
+    const urls = (fromArr.length ? fromArr : legacy ? [legacy] : []).slice(0, 10);
+    return {
+      urls,
+      first: urls[0] ?? null,
+      json: urls.length ? urls : Prisma.JsonNull,
+    };
+  }
+
   private normBrandShortDescription(raw: string | null | undefined): string | null {
     const t = raw?.trim().slice(0, 400) ?? '';
     return t || null;
@@ -625,6 +640,10 @@ export class CatalogAdminService {
     const bg = dto.backgroundImageUrl?.trim() || null;
     const productPreview =
       dto.productPreviewImageUrl == null ? null : dto.productPreviewImageUrl.trim() || null;
+    const catalogs = this.normalizeCatalogPdfUrls({
+      urls: dto.catalogPdfUrls,
+      legacyUrl: dto.catalogPdfUrl,
+    });
     return this.prisma.brand.create({
       data: {
         name: dto.name.trim(),
@@ -638,7 +657,8 @@ export class CatalogAdminService {
         galleryImageUrls: this.galleryToPrisma(dto.galleryImageUrls),
         description: sanitizeBrandDescriptionHtml(dto.description),
         shortDescription: this.normBrandShortDescription(dto.shortDescription),
-        catalogPdfUrl: dto.catalogPdfUrl == null ? null : dto.catalogPdfUrl.trim() || null,
+        catalogPdfUrls: catalogs.json,
+        catalogPdfUrl: catalogs.first,
         siteUrl: dto.siteUrl == null ? null : dto.siteUrl.trim() || null,
         seoTitle: dto.seoTitle?.trim() || null,
         seoDescription: dto.seoDescription?.trim() || null,
@@ -687,8 +707,13 @@ export class CatalogAdminService {
     if (dto.shortDescription !== undefined) {
       data.shortDescription = this.normBrandShortDescription(dto.shortDescription);
     }
-    if (dto.catalogPdfUrl !== undefined) {
-      data.catalogPdfUrl = dto.catalogPdfUrl === null ? null : dto.catalogPdfUrl.trim() || null;
+    if (dto.catalogPdfUrls !== undefined || dto.catalogPdfUrl !== undefined) {
+      const catalogs = this.normalizeCatalogPdfUrls({
+        urls: dto.catalogPdfUrls,
+        legacyUrl: dto.catalogPdfUrl,
+      });
+      data.catalogPdfUrls = catalogs.json;
+      data.catalogPdfUrl = catalogs.first;
     }
     if (dto.siteUrl !== undefined) {
       data.siteUrl = dto.siteUrl === null ? null : dto.siteUrl.trim() || null;

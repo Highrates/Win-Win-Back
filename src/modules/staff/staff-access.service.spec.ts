@@ -108,6 +108,30 @@ describe('StaffAccessService', () => {
     );
   });
 
+  it('resolveSupportNotifyRecipients prefers SUPPORT env, falls back to support-section staff', async () => {
+    expect(await svc.resolveSupportNotifyRecipients('s1@test, s2@test')).toEqual({
+      emails: ['s1@test', 's2@test'],
+      source: 'env',
+    });
+    expect(prisma.user.findMany).not.toHaveBeenCalled();
+
+    prisma.user.findMany.mockResolvedValue([{ email: 'support-mod@test' }]);
+    expect(await svc.resolveSupportNotifyRecipients('')).toEqual({
+      emails: ['support-mod@test'],
+      source: 'staff',
+    });
+    expect(prisma.user.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: expect.arrayContaining([
+            { role: UserRole.ADMIN },
+            { role: UserRole.MODERATOR, adminSections: { has: 'support' } },
+          ]),
+        }),
+      }),
+    );
+  });
+
   it('stripStaffFieldsFromPublicUser removes staff fields for /auth/me clients', () => {
     const user = {
       id: 'u1',

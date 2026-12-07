@@ -5,6 +5,7 @@
 export const AUDIT_ADMIN_MODULES = [
   'catalog',
   'orders',
+  'support-chat',
   'blog',
   'pages',
   'referrals',
@@ -183,6 +184,26 @@ function parseGenericModule(module: string, rest: string[]): ParsedAdminMutation
       entityType: 'Project',
       entityId: id,
       operation: id ? undefined : rest.join('/') || undefined,
+    };
+  }
+  if (module === 'support-chat') {
+    const [r0, r1, r2] = rest;
+    if (r0 === 'conversations' && r1 && isLikelyCuid(r1)) {
+      return {
+        module,
+        entityType: 'SupportConversation',
+        entityId: r1,
+        operation: r2,
+      };
+    }
+    if (r0 === 'conversations') {
+      return { module, entityType: 'SupportConversation', operation: r1 };
+    }
+    return {
+      module,
+      entityType: 'SupportChatAdmin',
+      entityId: lastLikelyCuid(rest),
+      operation: rest.join('/') || undefined,
     };
   }
   if (module === 'china-tours') {

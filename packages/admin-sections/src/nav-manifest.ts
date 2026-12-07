@@ -42,6 +42,7 @@ export type AdminDashboardLinkKey =
   | 'catalog'
   | 'brands'
   | 'orders'
+  | 'support'
   | 'clients'
   | 'blog'
   | 'tours'
@@ -96,6 +97,7 @@ export const ADMIN_NAV_MANIFEST = {
     { href: '/admin/blog', section: 'blog', labelKey: 'blog' },
     { href: '/admin/tours', section: 'tours', labelKey: 'tours' },
     { href: '/admin/orders', section: 'orders', labelKey: 'orders' },
+    { href: '/admin/support', section: 'support', labelKey: 'support' },
     { href: '/admin/applications', section: 'applications', labelKey: 'applications' },
     { href: '/admin/clients', section: 'clients', labelKey: 'clients' },
     { href: '/admin/objects', section: 'objects', labelKey: 'objects' },
@@ -140,6 +142,7 @@ export const ADMIN_DASHBOARD_LINKS: readonly AdminDashboardLink[] = [
   { href: '/admin/catalog', section: 'catalog', key: 'catalog', labelKey: 'catalog' },
   { href: '/admin/brands', section: 'brands', key: 'brands', labelKey: 'brands' },
   { href: '/admin/orders', section: 'orders', key: 'orders', labelKey: 'orders' },
+  { href: '/admin/support', section: 'support', key: 'support', labelKey: 'support' },
   { href: '/admin/clients', section: 'clients', key: 'clients', labelKey: 'clients' },
   { href: '/admin/blog', section: 'blog', key: 'blog', labelKey: 'blog' },
   { href: '/admin/tours', section: 'tours', key: 'tours', labelKey: 'tours' },

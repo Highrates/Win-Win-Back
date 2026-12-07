@@ -14,6 +14,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { UsersModule } from './modules/users/users.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
 import { OrderChatModule } from './modules/order-chat/order-chat.module';
+import { SupportChatModule } from './modules/support-chat/support-chat.module';
 import { AccountDocumentsModule } from './modules/account-documents/account-documents.module';
 import { PrivateFilesModule } from './modules/private-files/private-files.module';
 import { OrdersModule } from './modules/orders/orders.module';
@@ -65,6 +66,7 @@ import { EmailNotificationsAdminModule } from './modules/email-notifications/ema
     CatalogModule,
     ProductQaModule,
     OrderChatModule,
+    SupportChatModule,
     AccountDocumentsModule,
     PrivateFilesModule,
     StaffModule,

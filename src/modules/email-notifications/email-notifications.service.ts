@@ -49,13 +49,22 @@ export class EmailNotificationsService {
   ) {}
 
   async list(): Promise<EmailNotificationListItem[]> {
-    const [rows, staffRecipients] = await Promise.all([
+    const [rows, orderRecipients, supportRecipients] = await Promise.all([
       this.prisma.emailNotificationTemplate.findMany(),
-      this.staffRecipients(),
+      this.orderStaffRecipients(),
+      this.supportStaffRecipients(),
     ]);
     const byKey = new Map(rows.map((r) => [r.eventKey, r]));
     return EMAIL_NOTIFICATION_EVENTS.map((def) =>
-      this.toListItem(def, byKey.get(def.key) ?? null, def.audience === 'staff' ? staffRecipients : null),
+      this.toListItem(
+        def,
+        byKey.get(def.key) ?? null,
+        def.audience === 'staff'
+          ? def.key === 'staff_support_chat_message'
+            ? supportRecipients
+            : orderRecipients
+          : null,
+      ),
     );
   }
 
@@ -63,7 +72,11 @@ export class EmailNotificationsService {
     const def = this.requireDef(eventKey);
     const [row, recipients] = await Promise.all([
       this.prisma.emailNotificationTemplate.findUnique({ where: { eventKey: def.key } }),
-      def.audience === 'staff' ? this.staffRecipients() : Promise.resolve(null),
+      def.audience === 'staff'
+        ? def.key === 'staff_support_chat_message'
+          ? this.supportStaffRecipients()
+          : this.orderStaffRecipients()
+        : Promise.resolve(null),
     ]);
     const tpl = currentTemplate(def, row);
     return {
@@ -228,8 +241,15 @@ export class EmailNotificationsService {
   }
 
   /** Те же адресаты, что у отправки писем сотрудникам (`OrderChatService.getStaffNotifyEmailRecipients`). */
-  private staffRecipients(): Promise<EmailNotificationRecipients> {
+  private orderStaffRecipients(): Promise<EmailNotificationRecipients> {
     return this.staffAccess.resolveOrderNotifyRecipients(this.config.get<string>('ORDER_CHAT_STAFF_EMAIL'));
+  }
+
+  private supportStaffRecipients(): Promise<EmailNotificationRecipients> {
+    const env =
+      this.config.get<string>('SUPPORT_CHAT_STAFF_EMAIL') ||
+      this.config.get<string>('ORDER_CHAT_STAFF_EMAIL');
+    return this.staffAccess.resolveSupportNotifyRecipients(env);
   }
 
   private toListItem(

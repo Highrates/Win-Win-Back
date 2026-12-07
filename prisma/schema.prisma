@@ -55,6 +55,8 @@ model User {
   designerProjects DesignerProject[]
   chatMessagesAuthored ChatMessage[]
   chatReadStates       ChatReadState[]
+  supportConversationsOwned    ChatConversation[] @relation("SupportConversationOwner")
+  supportConversationsAssigned ChatConversation[] @relation("SupportConversationAssignee")
   productQaMessagesAuthored ProductQaMessage[] @relation("ProductQaMessageAuthor")
   productQaMessagesHidden   ProductQaMessage[] @relation("ProductQaMessageHiddenBy")
   productQaMessagesEdited   ProductQaMessage[] @relation("ProductQaMessageEditedBy")
@@ -71,10 +73,16 @@ model User {
   sourcingRequests SourcingRequest[]
 }
 
-/// Чаты по заказу (приватный диалог клиент ↔ поддержка).
+/// Чаты: заказ / подбор / обращения с сайта.
 enum ChatConversationKind {
   ORDER
   SOURCING
+  SUPPORT
+}
+
+enum ChatConversationStatus {
+  OPEN
+  CLOSED
 }
 
 enum ChatMessageAuthorRole {
@@ -94,8 +102,29 @@ model ChatConversation {
   order             Order?               @relation(fields: [orderId], references: [id], onDelete: Cascade)
   sourcingRequestId String?              @unique
   sourcingRequest   SourcingRequest?     @relation(fields: [sourcingRequestId], references: [id], onDelete: Cascade)
-  /// После этой даты переписку можно удалить (заказ завершён + retention).
+  /// SUPPORT: владелец, если залогинен.
+  userId            String?
+  user              User?                @relation("SupportConversationOwner", fields: [userId], references: [id], onDelete: SetNull)
+  /// SUPPORT: id из cookie гостя (`ww_support_vid`).
+  visitorId         String?
+  contactName       String?
+  contactEmail      String?
+  contactPhone      String?
+  status            ChatConversationStatus @default(OPEN)
+  assigneeStaffUserId String?
+  assigneeStaff     User?                @relation("SupportConversationAssignee", fields: [assigneeStaffUserId], references: [id], onDelete: SetNull)
+  lastMessageAt     DateTime?
+  lastCustomerMessageAt DateTime?
+  /// Гость без User: отметка прочтения треда.
+  visitorLastReadAt DateTime?
+  pageUrl           String?              @db.Text
+  pageTitle         String?
+  /// После этой даты переписку можно удалить (заказ завершён + retention / close SUPPORT).
   retentionPurgesAt DateTime?
+  /// SUPPORT email cooldown (CUSTOMER→staff), shared across API instances.
+  supportEmailStaffNotifiedAt DateTime?
+  /// SUPPORT email cooldown (STAFF→client), shared across API instances.
+  supportEmailCustomerNotifiedAt DateTime?
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
 
@@ -103,14 +132,21 @@ model ChatConversation {
   readStates ChatReadState[]
 
   @@index([retentionPurgesAt])
+  @@index([kind, status, lastMessageAt(sort: Desc)])
+  @@index([visitorId, kind, status])
+  @@index([userId, kind, status])
+  @@index([assigneeStaffUserId, kind, status])
 }
 
 model ChatMessage {
   id             String @id @default(cuid())
   conversationId String
   conversation   ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  authorUserId   String
-  author         User                 @relation(fields: [authorUserId], references: [id], onDelete: Cascade)
+  /// Для гостевых SUPPORT-сообщений может быть null.
+  authorUserId   String?
+  author         User?                @relation(fields: [authorUserId], references: [id], onDelete: Cascade)
+  /// Гость SUPPORT: тот же visitorId, что у диалога.
+  authorVisitorId String?
   authorRole     ChatMessageAuthorRole
   body           String               @default("") @db.Text
   deletedAt      DateTime?
@@ -119,6 +155,7 @@ model ChatMessage {
   attachments ChatAttachment[]
 
   @@index([conversationId, createdAt(sort: Desc)])
+  @@index([authorVisitorId])
 }
 
 model ChatAttachment {
@@ -625,7 +662,9 @@ model Brand {
   /// Превью товара для блока Best Brands на главной (левая колонка)
   productPreviewImageUrl String?
   galleryImageUrls    Json? // до 3 URL доп. изображений (массив строк)
-  /// PDF-каталог бренда (витрина `/brands/[slug]`)
+  /// PDF-каталоги бренда (витрина `/brands/[slug]`), JSON-массив URL.
+  catalogPdfUrls      Json?
+  /// Первый PDF (legacy / синхронизируется с catalogPdfUrls[0]).
   catalogPdfUrl       String?
   seoTitle            String?
   seoDescription      String?   @db.Text

@@ -49,6 +49,7 @@ const dayInclude = {
           logoUrl: true,
           siteUrl: true,
           galleryImageUrls: true,
+          catalogPdfUrls: true,
           catalogPdfUrl: true,
           isActive: true,
         },
@@ -497,6 +498,7 @@ export class ChinaToursService {
             logoUrl: string | null;
             siteUrl: string | null;
             galleryImageUrls: unknown;
+            catalogPdfUrls: unknown;
             catalogPdfUrl: string | null;
             isActive: boolean;
           } | null;
@@ -560,6 +562,12 @@ export class ChinaToursService {
               descriptionHtml: catalog?.description ?? null,
               siteUrl: catalog?.siteUrl ?? null,
               galleryUrls: stringArrayFromJson(catalog?.galleryImageUrls, 3),
+              catalogPdfUrls: (() => {
+                const fromArr = stringArrayFromJson(catalog?.catalogPdfUrls, 10);
+                if (fromArr.length) return fromArr;
+                const one = catalog?.catalogPdfUrl?.trim();
+                return one ? [one] : [];
+              })(),
               catalogPdfUrl: catalog?.catalogPdfUrl ?? null,
               hasAbout: Boolean(catalog?.description?.trim()),
             };
