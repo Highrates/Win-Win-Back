@@ -10,6 +10,7 @@ import { ProductSearchIndexService } from '../../meilisearch/product-search-inde
 import {
   buildProductSearchDocument,
   collectProductCategoryIds,
+  minExwCnyFromVariantCosts,
   priceToNumber,
 } from '../../meilisearch/product-search-doc';
 import { resolveEffectiveVariantImages } from './variant-effective-gallery';
@@ -88,7 +89,10 @@ export function parseProductSearchSort(raw?: string | ProductSearchSort): Produc
   return v && PRODUCT_SEARCH_SORTS.has(v) ? v : 'popular';
 }
 
-/** Границы цены для search (min цена товара / поле `price` в Meili). */
+/**
+ * Границы цены с витрины: сумма в **валюте рынка** (как на карточке EXW),
+ * не колонка `ProductVariant.price` (DDP ₽ РФ).
+ */
 function parsePriceBound(raw: number | string | undefined): number | undefined {
   if (raw == null || raw === '') return undefined;
   const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
@@ -96,19 +100,33 @@ function parsePriceBound(raw: number | string | undefined): number | undefined {
   return n;
 }
 
-/** Meilisearch `sort` (поля уже в индексе: likesDisplayCount, price, updatedAt). */
+/** Meilisearch `sort` по EXW ¥ (как карточка), не по DDP ₽. */
 function meilisearchSortFor(sort: ProductSearchSort): string[] {
   switch (sort) {
     case 'price_asc':
-      return ['price:asc', 'updatedAt:desc'];
+      return ['exwCnyMin:asc', 'updatedAt:desc'];
     case 'price_desc':
-      return ['price:desc', 'updatedAt:desc'];
+      return ['exwCnyMin:desc', 'updatedAt:desc'];
     case 'newest':
       return ['updatedAt:desc'];
     case 'popular':
     default:
       return ['likesDisplayCount:desc', 'updatedAt:desc'];
   }
+}
+
+/** Локальная валюта рынка → EXW ¥ для фильтра Meili/Prisma. */
+function localPriceBoundsToExwCny(
+  priceFrom: number | undefined,
+  priceTo: number | undefined,
+  cnyRate: number | null | undefined,
+): { exwFrom?: number; exwTo?: number } {
+  if (priceFrom == null && priceTo == null) return {};
+  if (cnyRate == null || !Number.isFinite(cnyRate) || cnyRate <= 0) return {};
+  return {
+    exwFrom: priceFrom != null ? priceFrom / cnyRate : undefined,
+    exwTo: priceTo != null ? priceTo / cnyRate : undefined,
+  };
 }
 
 /** Prisma orderBy для сортировок без агрегации по вариантам. */
@@ -570,34 +588,45 @@ export class CatalogService {
     const shared = row.images.map((i) => ({ url: i.url, alt: i.alt }));
 
     const productCategories = row.productCategories.map((pc) => ({ categoryId: pc.categoryId }));
-    const displayPrices = await this.tierPricing.resolveVariantDisplayPricesForUser(
-      userId,
-      row.categoryId,
-      productCategories,
-      row.variants,
-    );
-    const prices = displayPrices.filter((n) => n > 0);
-    const priceMin = prices.length ? Math.min(...prices) : 0;
-    const priceMax = prices.length ? Math.max(...prices) : 0;
+    const { prices: displayPrices, tierApplies } =
+      await this.tierPricing.resolveVariantDisplayPricesForUser(
+        userId,
+        row.categoryId,
+        productCategories,
+        row.variants,
+      );
+    const brandExwMarkup = row.brand?.exwMarkupPct?.toNumber() ?? 0;
     const quotes = await this.tierPricing.quoteVariantsForMarket(
       variantQuery?.market,
       row.categoryId,
       productCategories,
       row.variants,
+      brandExwMarkup,
     );
     const market = parsePricingMarket(variantQuery?.market);
+
+    // Единый DDP: tier → live formula → колонка (не угадывание).
+    const ddpAmounts = row.variants.map((v, i) =>
+      market === 'RU'
+        ? publicDdpRub(v, {
+            tierApplies,
+            tierPrice: displayPrices[i] ?? 0,
+            liveDdp: quotes[i]?.ddpAmount ?? null,
+          })
+        : (quotes[i]?.ddpAmount ?? null),
+    );
+    const positiveDdp = ddpAmounts.filter((n): n is number => n != null && n > 0);
+    const priceMin = positiveDdp.length ? Math.min(...positiveDdp) : 0;
+    const priceMax = positiveDdp.length ? Math.max(...positiveDdp) : 0;
 
     const variants = row.variants.map((v, i) => ({
       id: v.id,
       variantSlug: v.variantSlug,
       variantLabel: v.variantLabel,
       modificationId: v.modificationId,
-      price: displayPrices[i] > 0 ? displayPrices[i] : v.price,
+      price: ddpAmounts[i] != null && ddpAmounts[i]! > 0 ? ddpAmounts[i]! : v.price,
       exwCny: quotes[i]?.exwCny ?? null,
-      ddpAmount:
-        market === 'RU'
-          ? publicDdpRub(v, displayPrices[i] ?? 0, quotes[i]?.ddpAmount ?? null)
-          : (quotes[i]?.ddpAmount ?? null),
+      ddpAmount: ddpAmounts[i],
       sku: v.sku,
       isDefault: v.isDefault,
       model3dUrl: v.model3dUrl,
@@ -779,6 +808,15 @@ export class CatalogService {
       }
     }
 
+    const marketCode = parsePricingMarket(params.market);
+    const publicMarkets = await this.tierPricing.listPublicMarkets();
+    const marketMeta = publicMarkets.find((m) => m.code === marketCode);
+    const { exwFrom, exwTo } = localPriceBoundsToExwCny(
+      priceFrom,
+      priceTo,
+      marketMeta?.cnyRate ?? null,
+    );
+
     /** Габариты пока только в Prisma (точные widthMm/heightMm вариантов). */
     if (!this.meilisearch.isEnabled() || hasDimensionFilter) {
       return this.searchProductsViaPrisma(
@@ -789,8 +827,8 @@ export class CatalogService {
         categoryScope,
         tagIds,
         sort,
-        priceFrom,
-        priceTo,
+        exwFrom,
+        exwTo,
         facetFilters,
       );
     }
@@ -810,8 +848,12 @@ export class CatalogService {
       } else if (tagIds.length > 1) {
         filters.push(`(${tagIds.map((id) => `catalogTagIds = "${id}"`).join(' OR ')})`);
       }
-      if (priceFrom != null) filters.push(`price >= ${priceFrom}`);
-      if (priceTo != null) filters.push(`price <= ${priceTo}`);
+      if (exwFrom != null) filters.push(`exwCnyMin >= ${exwFrom}`);
+      if (exwTo != null) filters.push(`exwCnyMin <= ${exwTo}`);
+      // Без себеса exwCnyMin=null; 0 больше не пишем. Сортировка/фильтр по ¥ — только с ценой.
+      if (sort === 'price_asc' || sort === 'price_desc' || exwFrom != null || exwTo != null) {
+        filters.push('exwCnyMin > 0');
+      }
       const materialFilter = meilisearchOrEquals('brandMaterialIds', materialIds);
       if (materialFilter) filters.push(materialFilter);
       if (hasCase) filters.push('casesLinkedCount > 0');
@@ -852,8 +894,8 @@ export class CatalogService {
         categoryScope,
         tagIds,
         sort,
-        priceFrom,
-        priceTo,
+        exwFrom,
+        exwTo,
         facetFilters,
       );
     }
@@ -864,6 +906,7 @@ export class CatalogService {
     categoryId?: string;
     brandId?: string;
     tagSlug?: string;
+    market?: string;
     priceFrom?: number | string;
     priceTo?: number | string;
     widthFrom?: number | string;
@@ -945,11 +988,20 @@ export class CatalogService {
       }
     }
 
+    const marketCode = parsePricingMarket(params.market);
+    const publicMarkets = await this.tierPricing.listPublicMarkets();
+    const marketMeta = publicMarkets.find((m) => m.code === marketCode);
+    const { exwFrom, exwTo } = localPriceBoundsToExwCny(
+      priceFrom,
+      priceTo,
+      marketMeta?.cnyRate ?? null,
+    );
+
     const baseOpts = {
       categoryScope,
       tagIds,
-      priceFrom,
-      priceTo,
+      exwFrom,
+      exwTo,
       facets,
     };
 
@@ -1041,8 +1093,9 @@ export class CatalogService {
     categoryScope?: string[] | null;
     tagIds?: string[] | null;
     q?: string;
-    priceFrom?: number;
-    priceTo?: number;
+    /** Границы EXW ¥ (уже сконвертированы из валюты рынка). */
+    exwFrom?: number;
+    exwTo?: number;
     facets: CatalogSearchFacets;
     omitBrandFilter?: boolean;
     omitMaterialFilter?: boolean;
@@ -1083,27 +1136,21 @@ export class CatalogService {
         ],
       });
     }
-    if (opts.priceFrom != null) {
+    // EXW ¥: cost*(1+markup). SQL без markup — грубая отсечка; точный min в Meili/exwCnyMin.
+    if (opts.exwFrom != null) {
       and.push({
         variants: {
-          some: { isActive: true, price: { gte: opts.priceFrom } },
-        },
-      });
-      and.push({
-        NOT: {
-          variants: {
-            some: {
-              isActive: true,
-              price: { gt: 0, lt: opts.priceFrom },
-            },
-          },
+          some: { isActive: true, costPriceCny: { gt: 0 } },
         },
       });
     }
-    if (opts.priceTo != null) {
+    if (opts.exwTo != null) {
       and.push({
         variants: {
-          some: { isActive: true, price: { gt: 0, lte: opts.priceTo } },
+          some: {
+            isActive: true,
+            costPriceCny: { gt: 0, lte: opts.exwTo },
+          },
         },
       });
     }
@@ -1172,8 +1219,8 @@ export class CatalogService {
     categoryScope?: string[] | null,
     tagIds?: string[] | null,
     sort: ProductSearchSort = 'popular',
-    priceFrom?: number,
-    priceTo?: number,
+    exwFrom?: number,
+    exwTo?: number,
     facets: CatalogSearchFacets = EMPTY_SEARCH_FACETS,
   ) {
     const productWhere = this.buildProductFilterWhere({
@@ -1182,12 +1229,16 @@ export class CatalogService {
         (params.categoryId?.trim() ? await this.categoryScopeIds(params.categoryId) : null),
       tagIds,
       q: params.q,
-      priceFrom,
-      priceTo,
+      exwFrom,
+      exwTo,
       facets,
     });
     const skip = (page - 1) * limit;
-    const needsInMemoryPriceSort = sort === 'price_asc' || sort === 'price_desc';
+    const needsInMemoryPriceSort =
+      sort === 'price_asc' ||
+      sort === 'price_desc' ||
+      exwFrom != null ||
+      exwTo != null;
 
     const productSelect = {
       id: true,
@@ -1204,7 +1255,7 @@ export class CatalogService {
       likesAdminBoost: true,
       category: { select: { name: true } },
       productCategories: { select: { categoryId: true } },
-      brand: { select: { name: true } },
+      brand: { select: { name: true, exwMarkupPct: true } },
       images: {
         take: 6,
         orderBy: { sortOrder: 'asc' as const },
@@ -1212,7 +1263,7 @@ export class CatalogService {
       },
       variants: {
         where: { isActive: true },
-        select: { price: true, model3dUrl: true, drawingUrl: true },
+        select: { price: true, costPriceCny: true, model3dUrl: true, drawingUrl: true },
       },
       modifications: { select: { name: true } },
       elements: {
@@ -1226,30 +1277,48 @@ export class CatalogService {
       },
     } satisfies Prisma.ProductSelect;
 
-    const total = await this.prisma.product.count({ where: productWhere });
+    const productExw = (p: {
+      brand: { exwMarkupPct: unknown } | null;
+      variants: { costPriceCny: unknown }[];
+    }) => minExwCnyFromVariantCosts(p.variants, priceToNumber(p.brand?.exwMarkupPct));
 
     let products: Prisma.ProductGetPayload<{ select: typeof productSelect }>[];
+    let total: number;
     if (needsInMemoryPriceSort) {
-      // Fallback без Meili: цена только на вариантах — сортируем всю выборку, затем пагинируем.
+      // EXW-фильтр/сортировка: точный min ¥ с наценкой бренда, затем пагинация.
       const all = await this.prisma.product.findMany({
         where: productWhere,
         select: productSelect,
       });
-      const dir = sort === 'price_asc' ? 1 : -1;
-      all.sort((a, b) => {
-        const priceA = (() => {
-          const prices = a.variants.map((v) => priceToNumber(v.price)).filter((n) => n > 0);
-          return prices.length ? Math.min(...prices) : 0;
-        })();
-        const priceB = (() => {
-          const prices = b.variants.map((v) => priceToNumber(v.price)).filter((n) => n > 0);
-          return prices.length ? Math.min(...prices) : 0;
-        })();
-        if (priceA !== priceB) return (priceA - priceB) * dir;
-        return b.updatedAt.getTime() - a.updatedAt.getTime();
+      const filtered = all.filter((p) => {
+        const exw = productExw(p);
+        if (exw == null || !(exw > 0)) return false;
+        if (exwFrom != null && exw < exwFrom) return false;
+        if (exwTo != null && exw > exwTo) return false;
+        return true;
       });
-      products = all.slice(skip, skip + limit);
+      if (sort === 'price_asc' || sort === 'price_desc') {
+        const dir = sort === 'price_asc' ? 1 : -1;
+        filtered.sort((a, b) => {
+          const priceA = productExw(a) ?? 0;
+          const priceB = productExw(b) ?? 0;
+          if (priceA !== priceB) return (priceA - priceB) * dir;
+          return b.updatedAt.getTime() - a.updatedAt.getTime();
+        });
+      } else if (sort === 'popular') {
+        filtered.sort((a, b) => {
+          const likesA = a.likesUserCount + a.likesAdminBoost;
+          const likesB = b.likesUserCount + b.likesAdminBoost;
+          if (likesA !== likesB) return likesB - likesA;
+          return b.updatedAt.getTime() - a.updatedAt.getTime();
+        });
+      } else {
+        filtered.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+      }
+      total = filtered.length;
+      products = filtered.slice(skip, skip + limit);
     } else {
+      total = await this.prisma.product.count({ where: productWhere });
       products = await this.prisma.product.findMany({
         where: productWhere,
         skip,
@@ -1264,6 +1333,7 @@ export class CatalogService {
         const priceMin = prices.length ? Math.min(...prices) : 0;
         const priceMax = prices.length ? Math.max(...prices) : 0;
         const shared = p.images.map((i) => ({ url: i.url }));
+        const exwCnyMin = productExw(p);
         return buildProductSearchDocument({
           id: p.id,
           productId: p.id,
@@ -1276,10 +1346,11 @@ export class CatalogService {
           isActive: p.isActive,
           updatedAt: p.updatedAt,
           category: p.category,
-          brand: p.brand,
+          brand: p.brand ? { name: p.brand.name } : null,
           sortPrice: priceMin,
           priceMin,
           priceMax,
+          exwCnyMin,
           images: shared,
           casesLinkedCount: p.casesLinkedCount,
           qaMessageCountPublic: p.qaMessageCountPublic,

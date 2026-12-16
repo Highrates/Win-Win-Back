@@ -7,6 +7,7 @@ import {
   collectBrandMaterialIdsFromElements,
   collectProductCategoryIds,
   collectSizeLabelsFromModifications,
+  minExwCnyFromVariantCosts,
   priceToNumber,
   type ProductVariantSearchIndexRow,
 } from './product-search-doc';
@@ -25,7 +26,7 @@ const PRODUCT_INDEX_SELECT = {
   updatedAt: true,
   category: { select: { name: true } },
   productCategories: { select: { categoryId: true } },
-  brand: { select: { name: true } },
+  brand: { select: { name: true, exwMarkupPct: true } },
   images: {
     take: 6,
     orderBy: { sortOrder: 'asc' as const },
@@ -33,7 +34,7 @@ const PRODUCT_INDEX_SELECT = {
   },
   variants: {
     where: { isActive: true },
-    select: { price: true, model3dUrl: true, drawingUrl: true },
+    select: { price: true, costPriceCny: true, model3dUrl: true, drawingUrl: true },
   },
   modifications: { select: { name: true } },
   elements: {
@@ -63,9 +64,14 @@ function rowToSearchDocument(row: {
   updatedAt: Date;
   category: { name: string };
   productCategories: { categoryId: string }[];
-  brand: { name: string } | null;
+  brand: { name: string; exwMarkupPct: unknown } | null;
   images: { url: string }[];
-  variants: { price: unknown; model3dUrl: string | null; drawingUrl: string | null }[];
+  variants: {
+    price: unknown;
+    costPriceCny: unknown;
+    model3dUrl: string | null;
+    drawingUrl: string | null;
+  }[];
   modifications: { name: string }[];
   elements: {
     availabilities: { brandMaterialColor: { brandMaterialId: string } }[];
@@ -82,6 +88,8 @@ function rowToSearchDocument(row: {
   const prices = row.variants.map((v) => priceToNumber(v.price)).filter((n) => n > 0);
   const priceMin = prices.length ? Math.min(...prices) : 0;
   const priceMax = prices.length ? Math.max(...prices) : 0;
+  const brandMarkup = priceToNumber(row.brand?.exwMarkupPct);
+  const exwCnyMin = minExwCnyFromVariantCosts(row.variants, brandMarkup);
   const r: ProductVariantSearchIndexRow = {
     id: row.id,
     productId: row.id,
@@ -94,10 +102,11 @@ function rowToSearchDocument(row: {
     isActive: row.isActive,
     updatedAt: row.updatedAt,
     category: row.category,
-    brand: row.brand,
+    brand: row.brand ? { name: row.brand.name } : null,
     sortPrice: priceMin,
     priceMin,
     priceMax,
+    exwCnyMin,
     images: shared,
     casesLinkedCount: row.casesLinkedCount,
     qaMessageCountPublic: row.qaMessageCountPublic,

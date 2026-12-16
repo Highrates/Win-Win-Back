@@ -2,10 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 
-function formatRub(value: number): string {
-  return `${Math.round(value).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} р.`;
-}
-
 export function normalizeSearchText(s: string): string {
   return s.trim().toLowerCase().replace(/ё/g, 'е');
 }
@@ -218,12 +214,6 @@ export class SearchPublicService {
             orderBy: { sortOrder: 'asc' },
             select: { url: true },
           },
-          variants: {
-            where: { isActive: true },
-            select: { price: true },
-            orderBy: { price: 'asc' },
-            take: 20,
-          },
         },
       }),
       this.prisma.brand.count({ where: brandWhere }),
@@ -310,25 +300,14 @@ export class SearchPublicService {
         label: 'Товары',
         total: productTotal,
         hasMore: productTotal > rankedProducts.length,
-        items: rankedProducts.map((p) => {
-          const prices = p.variants
-            .map((v) => Number(v.price))
-            .filter((n) => Number.isFinite(n) && n > 0);
-          const min = prices.length ? Math.min(...prices) : null;
-          const max = prices.length ? Math.max(...prices) : null;
-          let subtitle: string | null = null;
-          if (min != null) {
-            const formatted = formatRub(min);
-            subtitle = max != null && max > min ? `от ${formatted}` : formatted;
-          }
-          return {
-            id: p.id,
-            title: p.name,
-            href: `/product/${encodeURIComponent(p.slug)}`,
-            subtitle,
-            imageUrl: p.images[0]?.url ?? null,
-          };
-        }),
+        // Цену в subtitle не показываем: variant.price — колонка RU DDP, без market/EXW/tier.
+        items: rankedProducts.map((p) => ({
+          id: p.id,
+          title: p.name,
+          href: `/product/${encodeURIComponent(p.slug)}`,
+          subtitle: null,
+          imageUrl: p.images[0]?.url ?? null,
+        })),
       });
     }
 

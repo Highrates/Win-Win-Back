@@ -12,6 +12,7 @@ import {
   collectBrandMaterialIdsFromElements,
   collectProductCategoryIds,
   collectSizeLabelsFromModifications,
+  minExwCnyFromVariantCosts,
   priceToNumber,
   type ProductVariantSearchIndexRow,
 } from '../src/meilisearch/product-search-doc';
@@ -78,7 +79,7 @@ async function main() {
         updatedAt: true,
         category: { select: { name: true } },
         productCategories: { select: { categoryId: true } },
-        brand: { select: { name: true } },
+        brand: { select: { name: true, exwMarkupPct: true } },
         images: {
           take: 6,
           orderBy: { sortOrder: 'asc' },
@@ -86,7 +87,7 @@ async function main() {
         },
         variants: {
           where: { isActive: true },
-          select: { price: true, model3dUrl: true, drawingUrl: true },
+          select: { price: true, costPriceCny: true, model3dUrl: true, drawingUrl: true },
         },
         modifications: { select: { name: true } },
         elements: {
@@ -113,6 +114,8 @@ async function main() {
       const prices = row.variants.map((v) => priceToNumber(v.price)).filter((n) => n > 0);
       const priceMin = prices.length ? Math.min(...prices) : 0;
       const priceMax = prices.length ? Math.max(...prices) : 0;
+      const brandMarkup = priceToNumber(row.brand?.exwMarkupPct);
+      const exwCnyMin = minExwCnyFromVariantCosts(row.variants, brandMarkup);
       const r: ProductVariantSearchIndexRow = {
         id: row.id,
         productId: row.id,
@@ -125,10 +128,11 @@ async function main() {
         isActive: row.isActive,
         updatedAt: row.updatedAt,
         category: row.category,
-        brand: row.brand,
+        brand: row.brand ? { name: row.brand.name } : null,
         sortPrice: priceMin,
         priceMin,
         priceMax,
+        exwCnyMin,
         images: shared,
         casesLinkedCount: row.casesLinkedCount,
         qaMessageCountPublic: row.qaMessageCountPublic,

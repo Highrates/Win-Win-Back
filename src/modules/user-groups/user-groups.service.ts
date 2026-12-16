@@ -100,11 +100,13 @@ export class UserGroupsService {
     if (id === null) return null;
     const profile = await this.prisma.pricingProfile.findUnique({
       where: { id },
-      select: { id: true, incoterm: true },
+      select: { id: true, incoterm: true, market: true },
     });
     if (!profile) throw new BadRequestException('Профиль ценообразования не найден');
-    if (profile.incoterm !== 'DDP') {
-      throw new BadRequestException('К группе можно привязать только DDP-профиль');
+    if (profile.incoterm !== 'DDP' || profile.market !== 'RU') {
+      throw new BadRequestException(
+        'К группе можно привязать только DDP-профиль рынка Россия (цены в ₽)',
+      );
     }
     return id;
   }

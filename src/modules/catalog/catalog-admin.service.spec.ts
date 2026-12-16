@@ -13,6 +13,7 @@ describe('CatalogAdminService', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
     );
     const r = await svc.listProductsForAdmin('диван', 2, 50, 'catalog', {
       brandId: 'b1',
@@ -40,6 +41,7 @@ describe('CatalogAdminService', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
     );
     const r = await svc.getDashboardCatalogSummary();
     expect(getDashboardCatalogSummary).toHaveBeenCalledTimes(1);
@@ -55,6 +57,7 @@ describe('CatalogAdminService', () => {
       {} as never,
       {} as never,
       { recalculateAllFormulaProductPrices } as never,
+      {} as never,
       {} as never,
       {} as never,
     );
@@ -80,6 +83,7 @@ describe('CatalogAdminService', () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
     );
     await svc.createBrand({ name: 'Новый' } as never);
     expect(create.mock.calls[0][0].data.segment).toBe('STANDARD');
@@ -95,6 +99,7 @@ describe('CatalogAdminService', () => {
     };
     const svc = new CatalogAdminService(
       prisma as never,
+      {} as never,
       {} as never,
       {} as never,
       {} as never,

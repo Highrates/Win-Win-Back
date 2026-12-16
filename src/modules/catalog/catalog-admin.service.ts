@@ -23,6 +23,7 @@ import {
   UpdateProductVariantAdminDto,
 } from './dto/catalog-admin.dto';
 import { slugifyBase } from './slug-transliteration';
+import { ProductSearchIndexService } from '../../meilisearch/product-search-index.service';
 import { CatalogProductAdminService } from './catalog-product-admin.service';
 import { CatalogVariantAdminService } from './catalog-variant-admin.service';
 import { CatalogVariantPricingService } from './catalog-variant-pricing.service';
@@ -47,6 +48,7 @@ export class CatalogAdminService {
     private readonly variantPricing: CatalogVariantPricingService,
     private readonly brandMaterials: BrandMaterialsAdminService,
     private readonly productStructure: ProductStructureAdminService,
+    private readonly productSearchIndex: ProductSearchIndexService,
   ) {}
 
   private normUrl(u: string): string {
@@ -663,6 +665,7 @@ export class CatalogAdminService {
         seoTitle: dto.seoTitle?.trim() || null,
         seoDescription: dto.seoDescription?.trim() || null,
         segment: dto.segment ?? 'STANDARD',
+        exwMarkupPct: this.normExwMarkupPct(dto.exwMarkupPct),
       },
       include: { _count: { select: { products: true } } },
     });
@@ -724,12 +727,35 @@ export class CatalogAdminService {
     }
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
     if (dto.segment !== undefined) data.segment = dto.segment;
+    const markupChanged = dto.exwMarkupPct !== undefined;
+    if (markupChanged) {
+      data.exwMarkupPct = this.normExwMarkupPct(dto.exwMarkupPct);
+    }
 
-    return this.prisma.brand.update({
+    const updated = await this.prisma.brand.update({
       where: { id },
       data,
       include: { _count: { select: { products: true } } },
     });
+
+    // EXW на витрине/в Meili зависит от наценки бренда.
+    if (markupChanged) {
+      const products = await this.prisma.product.findMany({
+        where: { brandId: id },
+        select: { id: true },
+      });
+      for (const p of products) {
+        void this.productSearchIndex.syncProduct(p.id);
+      }
+    }
+
+    return updated;
+  }
+
+  /** Пустое / невалидное → 0%. */
+  private normExwMarkupPct(raw: number | null | undefined): Prisma.Decimal {
+    if (raw == null || !Number.isFinite(raw) || raw < 0) return new Prisma.Decimal(0);
+    return new Prisma.Decimal(raw);
   }
 
   async uploadBrandImage(

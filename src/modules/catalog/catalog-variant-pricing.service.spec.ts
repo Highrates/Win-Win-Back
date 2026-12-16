@@ -33,6 +33,26 @@ describe('CatalogVariantPricingService', () => {
       if (incoterm === 'EXW') return exwProfile;
       return ddpProfile;
     }),
+    profileToCalcInput(row: typeof ddpProfile) {
+      return {
+        containerType: row.containerType,
+        containerMaxWeightKg: row.containerMaxWeightKg?.toNumber() ?? null,
+        containerMaxVolumeM3: row.containerMaxVolumeM3?.toNumber() ?? null,
+        cnyRate: row.cnyRate.toNumber(),
+        usdRate: row.usdRate.toNumber(),
+        eurRate: row.eurRate.toNumber(),
+        transferCommissionPct: row.transferCommissionPct.toNumber(),
+        customsAdValoremPct: row.customsAdValoremPct.toNumber(),
+        customsWeightPct: row.customsWeightPct.toNumber(),
+        vatPct: row.vatPct.toNumber(),
+        markupPct: row.markupPct.toNumber(),
+        agentRub: row.agentRub.toNumber(),
+        warehousePortUsd: row.warehousePortUsd.toNumber(),
+        fobUsd: row.fobUsd.toNumber(),
+        portMskRub: row.portMskRub.toNumber(),
+        extraLogisticsRub: row.extraLogisticsRub.toNumber(),
+      };
+    },
   };
   const productSearchIndex = { syncProduct: vi.fn() };
   const prisma = {
@@ -49,14 +69,14 @@ describe('CatalogVariantPricingService', () => {
 
   const dims = { costPriceCny: 1000, weightKg: 10, volumeLiters: 1 };
 
-  it('resolveVariantPriceForWrite берёт наценку себес из EXW-профиля', async () => {
+  it('resolveVariantPriceForWrite считает DDP без наценки бренда', async () => {
     const priced = await svc.resolveVariantPriceForWrite(
       { priceMode: 'formula', ...dims },
       ['cat-1'],
     );
     expect(priced.priceMode).toBe(ProductPriceMode.FORMULA);
-    expect(priced.price.toNumber()).toBe(15_840);
-    expect(pricingAdmin.findProfileForCategoryIds).toHaveBeenCalledWith(['cat-1'], 'RU', 'EXW');
+    expect(priced.price.toNumber()).toBe(13_200);
+    expect(pricingAdmin.findProfileForCategoryIds).toHaveBeenCalledWith(['cat-1'], 'RU', 'DDP');
   });
 
   it('recalculateAllFormulaProductPrices переписывает сохранённую ₽-цену', async () => {
@@ -75,7 +95,7 @@ describe('CatalogVariantPricingService', () => {
 
     expect(prisma.productVariant.update).toHaveBeenCalledWith({
       where: { id: 'var-1' },
-      data: { price: new Prisma.Decimal(15_840) },
+      data: { price: new Prisma.Decimal(13_200) },
     });
     expect(productSearchIndex.syncProduct).toHaveBeenCalledWith('p1');
   });

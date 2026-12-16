@@ -134,16 +134,80 @@ describe('PricingAdminService profiles CRUD', () => {
         updateMany: vi.fn(),
         delete: vi.fn(),
       },
-      pricingProfileCategory: { deleteMany: vi.fn() },
+      pricingProfileCategory: {
+        deleteMany: vi.fn(),
+        findMany: vi.fn().mockResolvedValue([]),
+      },
       category: {
         findMany: vi.fn().mockResolvedValue([{ id: 'cat-a' }, { id: 'cat-b' }]),
       },
-      $transaction: vi.fn((ops: unknown[]) => Promise.all(ops as Promise<unknown>[])),
+      $transaction: vi.fn(async (arg: unknown) => {
+        if (typeof arg === 'function') {
+          return (arg as (tx: typeof prisma) => Promise<unknown>)(prisma);
+        }
+        return Promise.all(arg as Promise<unknown>[]);
+      }),
     };
     svc = new PricingAdminService(prisma as never);
   });
 
-  it('createProfile: не проверяет конфликт категорий', async () => {
+  it('createProfile: отклоняет категории, уже занятые в том же market+incoterm', async () => {
+    prisma.pricingProfileCategory.findMany.mockResolvedValue([
+      {
+        categoryId: 'cat-a',
+        category: { name: 'Мебель' },
+        profile: { name: 'Другой' },
+      },
+    ]);
+
+    await expect(
+      svc.createProfile({
+        name: 'Партнёры',
+        containerType: '40',
+        cnyRate: 11.5,
+        usdRate: 79,
+        eurRate: 91,
+        transferCommissionPct: 4,
+        customsAdValoremPct: 10,
+        customsWeightPct: 8,
+        vatPct: 22,
+        markupPct: 5,
+        agentRub: 50000,
+        warehousePortUsd: 950,
+        fobUsd: 4000,
+        portMskRub: 280000,
+        extraLogisticsRub: 141000,
+        categoryIds: ['cat-a', 'cat-b'],
+      }),
+    ).rejects.toThrow(/уже привязаны/);
+    expect(prisma.pricingProfile.create).not.toHaveBeenCalled();
+  });
+
+  it('createProfile: отклоняет cnyRate=0', async () => {
+    await expect(
+      svc.createProfile({
+        name: 'Плохой курс',
+        containerType: '40',
+        cnyRate: 0,
+        usdRate: 79,
+        eurRate: 91,
+        transferCommissionPct: 4,
+        customsAdValoremPct: 10,
+        customsWeightPct: 8,
+        vatPct: 22,
+        markupPct: 5,
+        agentRub: 0,
+        warehousePortUsd: 0,
+        fobUsd: 0,
+        portMskRub: 0,
+        extraLogisticsRub: 0,
+        categoryIds: ['cat-a'],
+      }),
+    ).rejects.toThrow(/положительный курс CNY/);
+    expect(prisma.pricingProfile.create).not.toHaveBeenCalled();
+  });
+
+  it('createProfile: создаёт профиль при свободных категориях', async () => {
     prisma.pricingProfile.create.mockResolvedValue({
       ...profileEntity,
       isDefault: false,
@@ -169,7 +233,38 @@ describe('PricingAdminService profiles CRUD', () => {
       categoryIds: ['cat-a', 'cat-b'],
     });
 
+    expect(prisma.pricingProfileCategory.findMany).toHaveBeenCalled();
     expect(prisma.pricingProfile.create).toHaveBeenCalledOnce();
+  });
+
+  it('createProfile: EXW допускает пустые категории', async () => {
+    prisma.pricingProfile.count.mockResolvedValue(0);
+    prisma.pricingProfile.create.mockResolvedValue({
+      ...profileEntity,
+      incoterm: 'EXW',
+      isDefault: true,
+      markupPct: new Prisma.Decimal(0),
+      categories: [],
+    });
+
+    await svc.createProfile({
+      name: 'EXW РФ',
+      incoterm: 'EXW',
+      market: 'RU',
+      cnyRate: 11.5,
+      usdRate: 79,
+      eurRate: 91,
+      categoryIds: [],
+    });
+
+    expect(prisma.pricingProfile.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          incoterm: 'EXW',
+          categories: { create: [] },
+        }),
+      }),
+    );
   });
 
   it('createProfile: EXW пишет короткую форму и дефолты логистики', async () => {

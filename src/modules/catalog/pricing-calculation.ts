@@ -1,6 +1,7 @@
 /**
- * Расчёт по docs/ценообразование.md: доля контейнера, себестоимость склада назначения, цена с наценкой DDP.
- * База товара — EXW (себес в юанях плюс наценка себес), не голая закупка.
+ * Расчёт по docs/ценообразование.md: доля контейнера, себестоимость склада, цена с наценкой DDP.
+ * DDP каталога / КП: в базу идёт **голый себес ¥** (`exwMarkupPct` = 0).
+ * Параметр `exwMarkupPct` оставлен для совместимости формулы; наценка EXW бренда в DDP не входит.
  */
 import { exwYuan } from './pricing-markets';
 
@@ -9,6 +10,7 @@ export type PricingProfileCalcInput = {
   /** Если оба заданы и > 0: W90/V90 = 0,9 × лимиты; иначе стандарт 40'/20'. */
   containerMaxWeightKg?: number | null;
   containerMaxVolumeM3?: number | null;
+  /** Местной валюты рынка за 1 CNY / USD / EUR. */
   cnyRate: number;
   usdRate: number;
   eurRate: number;
@@ -17,6 +19,7 @@ export type PricingProfileCalcInput = {
   customsWeightPct: number;
   vatPct: number;
   markupPct: number;
+  /** Фиксы в **валюте рынка** (суффикс Rub — legacy имя колонки). */
   agentRub: number;
   warehousePortUsd: number;
   fobUsd: number;
@@ -28,7 +31,10 @@ export type ProductPricingCalcInput = {
   costPriceCny: number;
   grossWeightKg: number;
   volumeM3: number;
-  /** Наценка на себес, %. В таможенную базу входит EXW, не голый себес. */
+  /**
+   * Устар. множитель к себесу в таможенной базе (см. `exwYuan`).
+   * Для DDP всегда передавайте 0; наценка EXW — на бренде, отдельно от DDP.
+   */
   exwMarkupPct?: number | null;
 };
 

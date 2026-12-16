@@ -672,6 +672,8 @@ model Brand {
   isActive    Boolean   @default(true)
   /// Редакционный сегмент. Новые бренды — STANDARD; уже существующие строки миграция помечает PREMIUM.
   segment     BrandSegment @default(STANDARD)
+  /// EXW: наценка на закупочный ¥ с карточки товара, %. 0 = без наценки.
+  exwMarkupPct Decimal @default(0) @db.Decimal(10, 4)
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
@@ -749,7 +751,7 @@ model PricingProfile {
   id     String @id @default(cuid())
   /// RU — склад в Москве. Остальные страны считают DDP в своей валюте.
   market PricingMarket @default(RU)
-  /// EXW / FCA — курсы и наценка; DDP — полная логистика до склада.
+  /// EXW — курсы рынка; DDP — полная логистика до склада. Legacy FCA в enum читается как EXW.
   incoterm PricingIncoterm @default(DDP)
   name   String @default("")
   /// Порядок в списке админки
@@ -770,13 +772,16 @@ model PricingProfile {
   customsAdValoremPct   Decimal @db.Decimal(10, 4)
   customsWeightPct      Decimal @db.Decimal(10, 4)
   vatPct                Decimal @db.Decimal(10, 4)
-  /// DDP: наценка на складскую себестоимость. EXW/FCA: наценка на закупочный ¥.
+  /// DDP: наценка на складскую себестоимость. EXW: не используется (наценка на бренде).
   markupPct             Decimal @db.Decimal(10, 4)
+  /// Фикс на контейнер в **валюте рынка** (имя *Rub историческое; UZ/KZ/BY — не рубли).
   agentRub              Decimal @db.Decimal(14, 2)
 
   warehousePortUsd  Decimal @db.Decimal(14, 2)
   fobUsd            Decimal @db.Decimal(14, 2)
+  /// Порт → склад назначения, **валюта рынка** (не всегда ₽ / не всегда Москва).
   portMskRub        Decimal @db.Decimal(14, 2)
+  /// Прочая логистика, **валюта рынка**.
   extraLogisticsRub Decimal @db.Decimal(14, 2)
 
   createdAt DateTime @default(now())
@@ -812,7 +817,7 @@ enum PricingMarket {
   BY
 }
 
-/// Условие поставки профиля ценообразования.
+/// Условие поставки профиля. FCA — legacy в БД; API создаёт только EXW|DDP.
 enum PricingIncoterm {
   EXW
   FCA
@@ -991,11 +996,13 @@ model ProductVariant {
   lengthMm       Int?
   widthMm        Int?
   heightMm       Int?
+  /// Объём брутто в **м³** (имя volumeLiters — legacy; не литры).
   volumeLiters   Decimal? @db.Decimal(12, 4)
   weightKg       Decimal? @db.Decimal(12, 4)
   netLengthMm    Int?
   netWidthMm     Int?
   netHeightMm    Int?
+  /// Объём нетто в **м³** (имя legacy).
   netVolumeLiters Decimal? @db.Decimal(12, 4)
   netWeightKg     Decimal? @db.Decimal(12, 4)
   priceMode      ProductPriceMode @default(MANUAL)
@@ -1203,7 +1210,7 @@ model OrderItem {
   /// Снимок строки (как в проекте комплектации): название, модификация, материалы, картинка, диапазон цен
   snapshot  Json?
   sortOrder Int     @default(0)
-  /// EXW → `price` в ¥; DDP → `price` в ₽. FCA в заказах не используется.
+  /// EXW → `price` в ¥; DDP → `price` в валюте рынка (₽ / UZS / KZT / BYN), см. snapshot.priceCurrency.
   incoterm  PricingIncoterm @default(DDP)
   price     Decimal @db.Decimal(12, 2)
 }
@@ -1374,7 +1381,7 @@ model SourcingCommercialProposalLine {
   unit                        String                     @default("шт")
   /// Закупочная цена в ¥ (источник для расчёта offerUnitPrice).
   costPriceCny                Decimal                    @default(0) @db.Decimal(12, 2)
-  /// Наценка на себес, %. В DDP входит EXW, как у варианта каталога.
+  /// Deprecated: DDP считает голый себес ¥. Всегда 0; наценка EXW — на Brand.exwMarkupPct.
   exwMarkupPct                Decimal                    @default(0) @db.Decimal(10, 4)
   grossWeightKg               Decimal?                   @db.Decimal(10, 3)
   volumeM3                    Decimal?                   @db.Decimal(10, 6)

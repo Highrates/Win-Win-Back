@@ -69,23 +69,26 @@ function variantDisplayPriceRub(
 }
 
 /**
- * DDP витрины и новой строки заказа.
- * FORMULA без tier берёт живую формулу с наценкой себес, а не устаревшую колонку price.
- * Цена группы остаётся, если она отличается и от колонки, и от формулы профиля.
+ * DDP витрины и строки заказа.
+ * Явный `tierApplies` (не угадывание по ±0.5₽): tier → live formula → колонка (только MANUAL).
+ * FORMULA не читает устаревшую колонку `price` (иначе dual RU DDP).
  */
 export function publicDdpRub(
   variant: Pick<VariantForTier, 'price' | 'priceMode'>,
-  tierOrStored: number,
-  live: number | null,
+  opts: {
+    tierApplies: boolean;
+    tierPrice: number;
+    liveDdp: number | null;
+  },
 ): number | null {
   const stored = priceToNumber(variant.price);
-  const saved = tierOrStored > 0 ? tierOrStored : stored > 0 ? stored : null;
-  if (variant.priceMode !== ProductPriceMode.FORMULA || live == null || !(live > 0)) {
-    return saved;
+  if (opts.tierApplies && opts.tierPrice > 0) {
+    return opts.tierPrice;
   }
-  const tierAdjusted =
-    saved != null && Math.abs(saved - stored) > 0.5 && Math.abs(saved - live) > 0.5;
-  return tierAdjusted ? saved : live;
+  if (variant.priceMode === ProductPriceMode.FORMULA) {
+    return opts.liveDdp != null && opts.liveDdp > 0 ? opts.liveDdp : null;
+  }
+  return stored > 0 ? stored : null;
 }
 
 type TierPricingContext = {
@@ -142,28 +145,28 @@ export class CatalogTierPricingService {
     categoryId: string,
     productCategories: { categoryId: string }[],
     variants: VariantForTier[],
-  ): Promise<number[]> {
+  ): Promise<{ prices: number[]; tierApplies: boolean }> {
     const tierContext = await this.loadTierContext(userId);
     const categoryIds = collectProductCategoryIds(categoryId, productCategories);
-    const exwProfile = await this.pricingAdmin.findProfileForCategoryIds(
-      categoryIds,
-      'RU',
-      'EXW',
+    const tierApplies = Boolean(
+      tierContext &&
+        this.pricingAdmin.profileAppliesToCategoryIds(tierContext.tierProfile, categoryIds),
     );
-    const exwMarkupPct = exwProfile?.markupPct?.toNumber() ?? 0;
-    return this.resolveVariantDisplayPrices(
+    // DDP: без наценки EXW/бренда — только формула DDP-профиля от себеса ¥.
+    const prices = this.resolveVariantDisplayPrices(
       tierContext,
       categoryId,
       productCategories,
       variants,
-      exwMarkupPct,
+      0,
     );
+    return { prices, tierApplies };
   }
 
   /**
    * Цена строки черновика заказа.
    * DDP РФ → ₽; DDP вне РФ → валюта рынка (живой quote, не колонка ₽);
-   * EXW → ¥ (себес × наценка EXW-профиля), как PDP.
+   * EXW → ¥ (себес × наценка бренда), как PDP.
    */
   async resolveOrderLineUnitAmount(
     userId: string,
@@ -199,7 +202,7 @@ export class CatalogTierPricingService {
   async resolveOrderLineUnitPriceCny(
     productId: string,
     productVariantId: string | null,
-    snapshot: Record<string, unknown> | null,
+    _snapshot: Record<string, unknown> | null,
     marketRaw?: string | null,
   ): Promise<number> {
     const variantSelect = {
@@ -212,6 +215,7 @@ export class CatalogTierPricingService {
         select: {
           categoryId: true,
           productCategories: { select: { categoryId: true } },
+          brand: { select: { exwMarkupPct: true } },
         },
       },
     } as const;
@@ -219,33 +223,33 @@ export class CatalogTierPricingService {
     const market = parsePricingMarket(marketRaw);
     const exwForVariant = async (
       variant: VariantForTier & {
-        product: { categoryId: string; productCategories: { categoryId: string }[] };
+        product: {
+          categoryId: string;
+          productCategories: { categoryId: string }[];
+          brand: { exwMarkupPct: Prisma.Decimal } | null;
+        };
       },
     ): Promise<number> => {
+      const brandMarkup = variant.product.brand?.exwMarkupPct?.toNumber() ?? 0;
       const [quote] = await this.quoteVariantsForMarket(
         market,
         variant.product.categoryId,
         variant.product.productCategories,
         [variant],
+        brandMarkup,
       );
       const exw = quote?.exwCny;
       return exw != null && exw > 0 ? exw : 0;
     };
 
+    // Явный SKU: только он (без fallback на default variant).
     if (productVariantId) {
       const v = await this.prisma.productVariant.findFirst({
         where: { id: productVariantId, productId, isActive: true },
         select: variantSelect,
       });
-      if (v) {
-        const unit = await exwForVariant(v);
-        if (unit > 0) return unit;
-      }
-    }
-
-    const snapExw = snapshot?.exwCny;
-    if (typeof snapExw === 'number' && Number.isFinite(snapExw) && snapExw > 0) {
-      return snapExw;
+      if (!v) return 0;
+      return exwForVariant(v);
     }
 
     const def = await this.prisma.productVariant.findFirst({
@@ -253,21 +257,18 @@ export class CatalogTierPricingService {
       orderBy: [{ isDefault: 'desc' }, { sortOrder: 'asc' }],
       select: variantSelect,
     });
-    if (def) {
-      const unit = await exwForVariant(def);
-      if (unit > 0) return unit;
-    }
-    return 0;
+    if (!def) return 0;
+    return exwForVariant(def);
   }
 
   /**
-   * DDP ₽ строки черновика: tier для FORMULA, фиксируется в `OrderItem.price`.
+   * DDP строки черновика: tier / live formula; фиксируется в `OrderItem.price`.
    */
   async resolveOrderLineUnitPriceRub(
     userId: string,
     productId: string,
     productVariantId: string | null,
-    snapshot: Record<string, unknown> | null,
+    _snapshot: Record<string, unknown> | null,
     marketRaw?: string | null,
   ): Promise<number> {
     const variantSelect = {
@@ -290,7 +291,6 @@ export class CatalogTierPricingService {
         product: { categoryId: string; productCategories: { categoryId: string }[] };
       },
     ): Promise<number> => {
-      const stored = priceToNumber(variant.price);
       const [quote] = await this.quoteVariantsForMarket(
         market,
         variant.product.categoryId,
@@ -302,34 +302,29 @@ export class CatalogTierPricingService {
         const ddp = quote?.ddpAmount;
         return ddp != null && ddp > 0 ? ddp : 0;
       }
-      const [displayPrice] = await this.resolveVariantDisplayPricesForUser(
-        userId,
-        variant.product.categoryId,
-        variant.product.productCategories,
-        [variant],
-      );
-      const ddp = publicDdpRub(variant, displayPrice, quote?.ddpAmount ?? null);
-      return ddp != null && ddp > 0 ? ddp : stored;
+      const { prices: displayPrices, tierApplies } =
+        await this.resolveVariantDisplayPricesForUser(
+          userId,
+          variant.product.categoryId,
+          variant.product.productCategories,
+          [variant],
+        );
+      const ddp = publicDdpRub(variant, {
+        tierApplies,
+        tierPrice: displayPrices[0] ?? 0,
+        liveDdp: quote?.ddpAmount ?? null,
+      });
+      return ddp != null && ddp > 0 ? ddp : 0;
     };
 
+    // Явный SKU: только он (не подменять ценой default variant).
     if (productVariantId) {
       const v = await this.prisma.productVariant.findFirst({
         where: { id: productVariantId, productId, isActive: true },
         select: variantSelect,
       });
-      if (v) {
-        const unit = await priceForVariant(v);
-        if (unit > 0) return unit;
-      }
-    }
-
-    const min = snapshot?.catalogPriceMinRub;
-    const max = snapshot?.catalogPriceMaxRub;
-    if (typeof min === 'number' && Number.isFinite(min) && min > 0) {
-      return min;
-    }
-    if (typeof max === 'number' && Number.isFinite(max) && max > 0) {
-      return max;
+      if (!v) return 0;
+      return priceForVariant(v);
     }
 
     const def = await this.prisma.productVariant.findFirst({
@@ -337,11 +332,8 @@ export class CatalogTierPricingService {
       orderBy: [{ isDefault: 'desc' }, { sortOrder: 'asc' }],
       select: variantSelect,
     });
-    if (def) {
-      const unit = await priceForVariant(def);
-      if (unit > 0) return unit;
-    }
-    return 0;
+    if (!def) return 0;
+    return priceForVariant(def);
   }
 
   listPublicMarkets() {
@@ -350,13 +342,13 @@ export class CatalogTierPricingService {
 
   /**
    * Минимальный EXW ¥ по productId.
-   * Наценка — из EXW-профиля рынка (как PDP); нет профиля страны — fallback RU.
+   * Наценка — с бренда товара (0 если не задана).
    */
   async minExwCnyByProductIds(
     productIdsInput: string[],
     marketRaw?: string | null,
   ): Promise<Map<string, number | null>> {
-    const market = parsePricingMarket(marketRaw);
+    void marketRaw; // EXW в ¥; рынок влияет на конвертацию на витрине, не на наценку
     const productIds = [
       ...new Set(productIdsInput.map((id) => id.trim()).filter(Boolean)),
     ];
@@ -367,36 +359,15 @@ export class CatalogTierPricingService {
       where: { id: { in: productIds } },
       select: {
         id: true,
-        categoryId: true,
-        productCategories: { select: { categoryId: true } },
+        brand: { select: { exwMarkupPct: true } },
         variants: {
           where: { isActive: true },
           select: { costPriceCny: true },
         },
       },
     });
-    const markupByKey = new Map<string, number>();
     for (const product of products) {
-      const categoryIds = collectProductCategoryIds(
-        product.categoryId,
-        product.productCategories,
-      );
-      const key = `${market}|${categoryIds.slice().sort().join('|')}`;
-      let markup = markupByKey.get(key);
-      if (markup == null) {
-        const exwProfileMarket = await this.pricingAdmin.findProfileForCategoryIds(
-          categoryIds,
-          market,
-          'EXW',
-        );
-        const exwProfile =
-          exwProfileMarket ??
-          (market !== 'RU'
-            ? await this.pricingAdmin.findProfileForCategoryIds(categoryIds, 'RU', 'EXW')
-            : null);
-        markup = exwProfile?.markupPct?.toNumber() ?? 0;
-        markupByKey.set(key, markup);
-      }
+      const markup = product.brand?.exwMarkupPct?.toNumber() ?? 0;
       let min: number | null = null;
       for (const variant of product.variants) {
         const cost = variant.costPriceCny?.toNumber();
@@ -437,7 +408,7 @@ export class CatalogTierPricingService {
 
   /**
    * EXW и DDP выбранной страны для вариантов PDP.
-   * EXW-наценка — из EXW-профиля рынка. DDP — из DDP-профиля.
+   * EXW-наценка — с бренда. DDP — только DDP-профиль от себеса ¥ (без EXW-наценки).
    * Ручная цена в рублях — DDP только для РФ.
    */
   async quoteVariantsForMarket(
@@ -445,28 +416,24 @@ export class CatalogTierPricingService {
     categoryId: string,
     productCategories: { categoryId: string }[],
     variants: VariantForTier[],
+    brandExwMarkupPct = 0,
   ): Promise<{ exwCny: number | null; ddpAmount: number | null }[]> {
     const market: PricingMarketCode = parsePricingMarket(marketRaw);
     const categoryIds = collectProductCategoryIds(categoryId, productCategories);
-    const [ddpProfile, exwProfileMarket] = await Promise.all([
-      this.pricingAdmin.findProfileForCategoryIds(categoryIds, market, 'DDP'),
-      this.pricingAdmin.findProfileForCategoryIds(categoryIds, market, 'EXW'),
-    ]);
-    const exwProfile =
-      exwProfileMarket ??
-      (market !== 'RU'
-        ? await this.pricingAdmin.findProfileForCategoryIds(categoryIds, 'RU', 'EXW')
-        : null);
+    const ddpProfile = await this.pricingAdmin.findProfileForCategoryIds(
+      categoryIds,
+      market,
+      'DDP',
+    );
     const calcIn = ddpProfile ? this.pricingAdmin.profileToCalcInput(ddpProfile) : null;
-    const exwMarkupPct = exwProfile?.markupPct?.toNumber() ?? 0;
+    const exwMarkup =
+      brandExwMarkupPct != null && Number.isFinite(brandExwMarkupPct) ? brandExwMarkupPct : 0;
     return variants.map((variant) => {
       const cost = variant.costPriceCny?.toNumber();
       const exwCny =
-        cost != null && Number.isFinite(cost) && cost > 0
-          ? exwYuan(cost, exwMarkupPct)
-          : null;
+        cost != null && Number.isFinite(cost) && cost > 0 ? exwYuan(cost, exwMarkup) : null;
       if (variant.priceMode === ProductPriceMode.FORMULA && calcIn) {
-        const ddp = calcFormulaRetailRub(variant, calcIn, exwMarkupPct);
+        const ddp = calcFormulaRetailRub(variant, calcIn, 0);
         return { exwCny, ddpAmount: ddp };
       }
       if (market === 'RU' && variant.priceMode === ProductPriceMode.MANUAL) {
@@ -521,29 +488,14 @@ export class CatalogTierPricingService {
     });
 
     const rangeByProductId = new Map<string, { min: number; max: number }>();
-    const markupByKey = new Map<string, number>();
     for (const product of products) {
-      const categoryIds = collectProductCategoryIds(
-        product.categoryId,
-        product.productCategories,
-      );
-      const key = categoryIds.slice().sort().join('|');
-      let exwMarkupPct = markupByKey.get(key);
-      if (exwMarkupPct == null) {
-        const exwProfile = await this.pricingAdmin.findProfileForCategoryIds(
-          categoryIds,
-          'RU',
-          'EXW',
-        );
-        exwMarkupPct = exwProfile?.markupPct?.toNumber() ?? 0;
-        markupByKey.set(key, exwMarkupPct);
-      }
+      // DDP listing range: без брендовой EXW-наценки
       const prices = this.resolveVariantDisplayPrices(
         tierContext,
         product.categoryId,
         product.productCategories,
         product.variants,
-        exwMarkupPct,
+        0,
       ).filter((n) => n > 0);
       if (!prices.length) continue;
       rangeByProductId.set(product.id, {

@@ -18,11 +18,11 @@ import {
   type SourcingKpForwardLineInput,
 } from './sourcing-kp-pricing-calc';
 
-export type PricingIncotermCode = 'EXW' | 'FCA' | 'DDP';
+export type PricingIncotermCode = 'EXW' | 'DDP';
 
-const PRICING_INCOTERMS: PricingIncotermCode[] = ['EXW', 'FCA', 'DDP'];
+const PRICING_INCOTERMS: PricingIncotermCode[] = ['EXW', 'DDP'];
 
-/** Дефолты DDP-полей при создании короткого профиля EXW/FCA. */
+/** Дефолты DDP-полей при создании короткого профиля EXW. */
 const SHORT_INCOTERM_DEFAULTS = {
   containerType: '40',
   transferCommissionPct: 4,
@@ -40,12 +40,14 @@ export function parsePricingIncoterm(raw: string | null | undefined): PricingInc
   const s = String(raw ?? '')
     .trim()
     .toUpperCase();
+  // FCA устарел → читаем как EXW
+  if (s === 'FCA') return 'EXW';
   if ((PRICING_INCOTERMS as string[]).includes(s)) return s as PricingIncotermCode;
   return 'DDP';
 }
 
 export function isShortIncoterm(incoterm: PricingIncotermCode): boolean {
-  return incoterm === 'EXW' || incoterm === 'FCA';
+  return incoterm === 'EXW';
 }
 
 export type PricingProfileAdminRow = {
@@ -173,8 +175,13 @@ export class PricingAdminService {
   }
 
   async createProfile(dto: UpsertPricingProfileDto): Promise<PricingProfileAdminRow> {
-    await this.assertCategoriesExist(dto.categoryIds);
     const incoterm = parsePricingIncoterm(dto.incoterm);
+    const market = parsePricingMarket(dto.market);
+    const categoryIds = [...new Set((dto.categoryIds ?? []).filter(Boolean))];
+    this.assertPositiveRates(dto);
+    // EXW: категории опциональны (¥ = бренд; профиль — курс рынка). DDP — обязательны.
+    await this.assertCategoriesExist(categoryIds, { requireNonEmpty: !isShortIncoterm(incoterm) });
+    await this.assertCategoriesAvailable(categoryIds, market, incoterm);
     const normalized = this.normalizeUpsertFields(incoterm, dto);
     this.assertContainer(normalized.containerType);
 
@@ -182,7 +189,6 @@ export class PricingAdminService {
     const cmv = this.normOptionalContainerMax(normalized.containerMaxVolumeM3);
     this.assertContainerPair(cmw, cmv);
 
-    const market = parsePricingMarket(dto.market);
     const existingCount = await this.prisma.pricingProfile.count({
       where: { market, incoterm },
     });
@@ -210,7 +216,7 @@ export class PricingAdminService {
         portMskRub: d(normalized.portMskRub),
         extraLogisticsRub: d(normalized.extraLogisticsRub),
         categories: {
-          create: dto.categoryIds.map((categoryId) => ({ categoryId })),
+          create: categoryIds.map((categoryId) => ({ categoryId })),
         },
       },
       include: { categories: { select: { categoryId: true } } },
@@ -225,16 +231,14 @@ export class PricingAdminService {
     });
     if (!existing) throw new NotFoundException('Профиль не найден');
 
-    if (dto.setAsPrimary) {
-      await this.setPrimaryProfile(id);
-    }
-
+    const market = parsePricingMarket(String(existing.market));
     const incoterm = parsePricingIncoterm(String(existing.incoterm));
     const short = isShortIncoterm(incoterm);
     const categoryIds = dto.categoryIds ?? existing.categories.map((c) => c.categoryId);
     const containerType = short
       ? existing.containerType
       : (dto.containerType ?? existing.containerType);
+    const wantPrimary = Boolean(dto.setAsPrimary);
     const hasFieldPatch =
       dto.categoryIds !== undefined ||
       (!short && dto.containerType !== undefined) ||
@@ -246,7 +250,7 @@ export class PricingAdminService {
       (!short && dto.customsAdValoremPct !== undefined) ||
       (!short && dto.customsWeightPct !== undefined) ||
       (!short && dto.vatPct !== undefined) ||
-      dto.markupPct !== undefined ||
+      (!short && dto.markupPct !== undefined) ||
       (!short && dto.agentRub !== undefined) ||
       (!short && dto.warehousePortUsd !== undefined) ||
       (!short && dto.fobUsd !== undefined) ||
@@ -255,16 +259,9 @@ export class PricingAdminService {
       (!short && dto.containerMaxWeightKg !== undefined) ||
       (!short && dto.containerMaxVolumeM3 !== undefined);
 
-    if (!hasFieldPatch) {
-      const refreshed = await this.prisma.pricingProfile.findUnique({
-        where: { id },
-        include: { categories: { select: { categoryId: true } } },
-      });
-      return rowToAdmin(refreshed!);
+    if (!hasFieldPatch && !wantPrimary) {
+      return rowToAdmin(existing);
     }
-
-    await this.assertCategoriesExist(categoryIds);
-    this.assertContainer(containerType);
 
     const cmw = short
       ? existing.containerMaxWeightKg
@@ -276,55 +273,85 @@ export class PricingAdminService {
       : dto.containerMaxVolumeM3 !== undefined
         ? this.normOptionalContainerMax(dto.containerMaxVolumeM3)
         : existing.containerMaxVolumeM3;
-    this.assertContainerPair(cmw, cmv);
 
-    if (dto.categoryIds !== undefined) {
-      await this.prisma.pricingProfileCategory.deleteMany({ where: { profileId: id } });
+    // Валидация до любых записей (в т.ч. setPrimary).
+    if (hasFieldPatch) {
+      this.assertPositiveRates(dto);
+      await this.assertCategoriesExist(categoryIds, {
+        requireNonEmpty: !short,
+      });
+      this.assertContainer(containerType);
+      this.assertContainerPair(cmw, cmv);
+      await this.assertCategoriesAvailable(categoryIds, market, incoterm, id);
     }
 
-    const updated = await this.prisma.pricingProfile.update({
-      where: { id },
-      data: {
-        ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
-        containerType: containerType.trim(),
-        containerMaxWeightKg: cmw,
-        containerMaxVolumeM3: cmv,
-        ...(dto.cnyRate !== undefined ? { cnyRate: d(dto.cnyRate) } : {}),
-        ...(dto.usdRate !== undefined ? { usdRate: d(dto.usdRate) } : {}),
-        ...(dto.eurRate !== undefined ? { eurRate: d(dto.eurRate) } : {}),
-        ...(!short && dto.transferCommissionPct !== undefined
-          ? { transferCommissionPct: d(dto.transferCommissionPct) }
-          : {}),
-        ...(!short && dto.customsAdValoremPct !== undefined
-          ? { customsAdValoremPct: d(dto.customsAdValoremPct) }
-          : {}),
-        ...(!short && dto.customsWeightPct !== undefined
-          ? { customsWeightPct: d(dto.customsWeightPct) }
-          : {}),
-        ...(!short && dto.vatPct !== undefined ? { vatPct: d(dto.vatPct) } : {}),
-        ...(dto.markupPct !== undefined ? { markupPct: d(dto.markupPct) } : {}),
-        ...(!short && dto.agentRub !== undefined ? { agentRub: d(dto.agentRub) } : {}),
-        ...(!short && dto.warehousePortUsd !== undefined
-          ? { warehousePortUsd: d(dto.warehousePortUsd) }
-          : {}),
-        ...(!short && dto.fobUsd !== undefined ? { fobUsd: d(dto.fobUsd) } : {}),
-        ...(!short && dto.portMskRub !== undefined ? { portMskRub: d(dto.portMskRub) } : {}),
-        ...(!short && dto.extraLogisticsRub !== undefined
-          ? { extraLogisticsRub: d(dto.extraLogisticsRub) }
-          : {}),
-        ...(dto.categoryIds !== undefined
-          ? {
-              categories: {
-                create: categoryIds.map((categoryId) => ({ categoryId })),
-              },
-            }
-          : {}),
-      },
-      include: { categories: { select: { categoryId: true } } },
-    });
-    return rowToAdmin(updated);
-  }
+    return this.prisma.$transaction(async (tx) => {
+      if (wantPrimary) {
+        await tx.pricingProfile.updateMany({
+          where: { isDefault: true, market: existing.market, incoterm: existing.incoterm },
+          data: { isDefault: false },
+        });
+        await tx.pricingProfile.update({
+          where: { id },
+          data: { isDefault: true },
+        });
+      }
 
+      if (!hasFieldPatch) {
+        const refreshed = await tx.pricingProfile.findUnique({
+          where: { id },
+          include: { categories: { select: { categoryId: true } } },
+        });
+        return rowToAdmin(refreshed!);
+      }
+
+      if (dto.categoryIds !== undefined) {
+        await tx.pricingProfileCategory.deleteMany({ where: { profileId: id } });
+      }
+
+      const updated = await tx.pricingProfile.update({
+        where: { id },
+        data: {
+          ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+          containerType: containerType.trim(),
+          containerMaxWeightKg: cmw,
+          containerMaxVolumeM3: cmv,
+          ...(dto.cnyRate !== undefined ? { cnyRate: d(dto.cnyRate) } : {}),
+          ...(dto.usdRate !== undefined ? { usdRate: d(dto.usdRate) } : {}),
+          ...(dto.eurRate !== undefined ? { eurRate: d(dto.eurRate) } : {}),
+          ...(!short && dto.transferCommissionPct !== undefined
+            ? { transferCommissionPct: d(dto.transferCommissionPct) }
+            : {}),
+          ...(!short && dto.customsAdValoremPct !== undefined
+            ? { customsAdValoremPct: d(dto.customsAdValoremPct) }
+            : {}),
+          ...(!short && dto.customsWeightPct !== undefined
+            ? { customsWeightPct: d(dto.customsWeightPct) }
+            : {}),
+          ...(!short && dto.vatPct !== undefined ? { vatPct: d(dto.vatPct) } : {}),
+          ...(!short && dto.markupPct !== undefined ? { markupPct: d(dto.markupPct) } : {}),
+          ...(!short && dto.agentRub !== undefined ? { agentRub: d(dto.agentRub) } : {}),
+          ...(!short && dto.warehousePortUsd !== undefined
+            ? { warehousePortUsd: d(dto.warehousePortUsd) }
+            : {}),
+          ...(!short && dto.fobUsd !== undefined ? { fobUsd: d(dto.fobUsd) } : {}),
+          ...(!short && dto.portMskRub !== undefined ? { portMskRub: d(dto.portMskRub) } : {}),
+          ...(!short && dto.extraLogisticsRub !== undefined
+            ? { extraLogisticsRub: d(dto.extraLogisticsRub) }
+            : {}),
+          ...(dto.categoryIds !== undefined
+            ? {
+                categories: {
+                  create: categoryIds.map((categoryId) => ({ categoryId })),
+                },
+              }
+            : {}),
+        },
+        include: { categories: { select: { categoryId: true } } },
+      });
+      return rowToAdmin(updated);
+    });
+  }
   async deleteProfile(id: string): Promise<{
     id: string;
     name: string;
@@ -383,6 +410,7 @@ export class PricingAdminService {
     return profile.categories.some((c) => productCats.has(c.categoryId));
   }
 
+  /** Единый mapper Prisma Decimal → calc input (каталог, tier, КП). */
   profileToCalcInput(row: {
     containerType: string;
     containerMaxWeightKg: Prisma.Decimal | null;
@@ -401,13 +429,30 @@ export class PricingAdminService {
     portMskRub: Prisma.Decimal;
     extraLogisticsRub: Prisma.Decimal;
   }): PricingProfileCalcInput {
-    return this.profileEntityToCalc(row);
+    return {
+      containerType: row.containerType,
+      containerMaxWeightKg: row.containerMaxWeightKg?.toNumber() ?? null,
+      containerMaxVolumeM3: row.containerMaxVolumeM3?.toNumber() ?? null,
+      cnyRate: row.cnyRate.toNumber(),
+      usdRate: row.usdRate.toNumber(),
+      eurRate: row.eurRate.toNumber(),
+      transferCommissionPct: row.transferCommissionPct.toNumber(),
+      customsAdValoremPct: row.customsAdValoremPct.toNumber(),
+      customsWeightPct: row.customsWeightPct.toNumber(),
+      vatPct: row.vatPct.toNumber(),
+      markupPct: row.markupPct.toNumber(),
+      agentRub: row.agentRub.toNumber(),
+      warehousePortUsd: row.warehousePortUsd.toNumber(),
+      fobUsd: row.fobUsd.toNumber(),
+      portMskRub: row.portMskRub.toNumber(),
+      extraLogisticsRub: row.extraLogisticsRub.toNumber(),
+    };
   }
 
   /**
-   * Курсы EXW и подписи стран для витрины.
-   * Курс — из основного EXW-профиля страны, иначе FCA, иначе DDP.
-   * hasFca — есть основной FCA-профиль (подпись под стрелкой на витрине).
+   * Курсы и подписи стран для витрины.
+   * EXW ¥ на карточке = себес × наценка бренда; здесь только FX:
+   * cnyRate из основного EXW-профиля рынка (иначе DDP). Категории профиля на ¥ не влияют.
    */
   async listPublicMarkets() {
     const defaults = await this.prisma.pricingProfile.findMany({
@@ -417,9 +462,8 @@ export class PricingAdminService {
     return PRICING_MARKETS.map((code) => {
       const meta = PRICING_MARKET_META[code];
       const exw = defaults.find((p) => p.market === code && p.incoterm === 'EXW');
-      const fca = defaults.find((p) => p.market === code && p.incoterm === 'FCA');
       const ddp = defaults.find((p) => p.market === code && p.incoterm === 'DDP');
-      const row = exw ?? fca ?? ddp;
+      const row = exw ?? ddp;
       return {
         code,
         label: meta.label,
@@ -427,7 +471,6 @@ export class PricingAdminService {
         currency: meta.currency,
         destination: meta.destination,
         cnyRate: row ? row.cnyRate.toNumber() : null,
-        hasFca: Boolean(fca),
       };
     });
   }
@@ -455,7 +498,7 @@ export class PricingAdminService {
     if (!profile) return { ok: false, error: 'NO_PROFILE' };
     return {
       ok: true,
-      calcIn: this.profileEntityToCalc(profile),
+      calcIn: this.profileToCalcInput(profile),
       profileUpdatedAt: profile.updatedAt,
     };
   }
@@ -524,7 +567,8 @@ export class PricingAdminService {
     | { ok: true; retailRub: number; mskRub: number }
     | { ok: false; error: 'NO_PROFILE' | 'INVALID_INPUT' }
   > {
-    const { categoryIds, costPriceCny, weightKg, volumeM3, exwMarkupPct, market } = dto;
+    const { categoryIds, costPriceCny, weightKg, volumeM3, market } = dto;
+    void dto.exwMarkupPct; // DDP не использует наценку бренда
     if (
       !Number.isFinite(costPriceCny) ||
       costPriceCny <= 0 ||
@@ -539,13 +583,9 @@ export class PricingAdminService {
     const profile = await this.findProfileForCategoryIds(categoryIds, mkt, 'DDP');
     if (!profile) return { ok: false, error: 'NO_PROFILE' };
 
-    let markup = exwMarkupPct;
-    if (markup == null || !Number.isFinite(markup)) {
-      const exwProfile = await this.findProfileForCategoryIds(categoryIds, mkt, 'EXW');
-      markup = exwProfile?.markupPct?.toNumber() ?? 0;
-    }
+    const markup = 0;
 
-    const calcIn = this.profileEntityToCalc(profile);
+    const calcIn = this.profileToCalcInput(profile);
     const { retailRub, mskRub } = calcMskAndRetailRub(calcIn, {
       costPriceCny,
       grossWeightKg: weightKg,
@@ -567,7 +607,10 @@ export class PricingAdminService {
   > {
     const ctx = await this.loadDefaultProfileCalcContext();
     if (!ctx.ok) return { ok: false, error: 'NO_PROFILE' };
-    const forward = forwardRetailFromProfileCalc(ctx.calcIn, dto);
+    const forward = forwardRetailFromProfileCalc(ctx.calcIn, {
+      ...dto,
+      exwMarkupPct: 0,
+    });
     if (!forward.ok) return { ok: false, error: 'INVALID_INPUT' };
     return forward;
   }
@@ -585,7 +628,8 @@ export class PricingAdminService {
   > {
     const ctx = await this.loadDefaultProfileCalcContext();
     if (!ctx.ok) return { ok: false, error: 'NO_PROFILE' };
-    return { ok: true, results: this.batchForwardRetailFromProfileCalc(ctx.calcIn, lines) };
+    const stripped = lines.map((l) => ({ ...l, exwMarkupPct: 0 }));
+    return { ok: true, results: this.batchForwardRetailFromProfileCalc(ctx.calcIn, stripped) };
   }
 
   /** Обратный расчёт ¥ из розничного бюджета (заявка на подбор, админка).
@@ -614,47 +658,12 @@ export class PricingAdminService {
   > {
     const ctx = await this.loadDefaultProfileCalcContext();
     if (!ctx.ok) return { ok: false, error: 'NO_PROFILE' };
-    const reverse = reverseRetailToCnyFromProfileCalc(ctx.calcIn, dto);
+    const reverse = reverseRetailToCnyFromProfileCalc(ctx.calcIn, {
+      ...dto,
+      exwMarkupPct: 0,
+    });
     if (!reverse.ok) return reverse;
     return reverse;
-  }
-
-  private profileEntityToCalc(row: {
-    containerType: string;
-    containerMaxWeightKg: Prisma.Decimal | null;
-    containerMaxVolumeM3: Prisma.Decimal | null;
-    cnyRate: Prisma.Decimal;
-    usdRate: Prisma.Decimal;
-    eurRate: Prisma.Decimal;
-    transferCommissionPct: Prisma.Decimal;
-    customsAdValoremPct: Prisma.Decimal;
-    customsWeightPct: Prisma.Decimal;
-    vatPct: Prisma.Decimal;
-    markupPct: Prisma.Decimal;
-    agentRub: Prisma.Decimal;
-    warehousePortUsd: Prisma.Decimal;
-    fobUsd: Prisma.Decimal;
-    portMskRub: Prisma.Decimal;
-    extraLogisticsRub: Prisma.Decimal;
-  }): PricingProfileCalcInput {
-    return {
-      containerType: row.containerType,
-      containerMaxWeightKg: row.containerMaxWeightKg?.toNumber() ?? null,
-      containerMaxVolumeM3: row.containerMaxVolumeM3?.toNumber() ?? null,
-      cnyRate: row.cnyRate.toNumber(),
-      usdRate: row.usdRate.toNumber(),
-      eurRate: row.eurRate.toNumber(),
-      transferCommissionPct: row.transferCommissionPct.toNumber(),
-      customsAdValoremPct: row.customsAdValoremPct.toNumber(),
-      customsWeightPct: row.customsWeightPct.toNumber(),
-      vatPct: row.vatPct.toNumber(),
-      markupPct: row.markupPct.toNumber(),
-      agentRub: row.agentRub.toNumber(),
-      warehousePortUsd: row.warehousePortUsd.toNumber(),
-      fobUsd: row.fobUsd.toNumber(),
-      portMskRub: row.portMskRub.toNumber(),
-      extraLogisticsRub: row.extraLogisticsRub.toNumber(),
-    };
   }
 
   private normalizeUpsertFields(
@@ -684,20 +693,30 @@ export class PricingAdminService {
       }
       return value;
     };
+    const requirePositiveRate = (value: number | undefined, label: string): number => {
+      if (value == null || !Number.isFinite(value) || value <= 0) {
+        throw new BadRequestException(`Укажите положительный ${label} (не 0)`);
+      }
+      if (value > 1_000_000) {
+        throw new BadRequestException(`${label}: слишком большое значение`);
+      }
+      return value;
+    };
 
     if (isShortIncoterm(incoterm)) {
       return {
         containerType: SHORT_INCOTERM_DEFAULTS.containerType,
         containerMaxWeightKg: null,
         containerMaxVolumeM3: null,
-        cnyRate: requireNum(dto.cnyRate, 'курс CNY'),
-        usdRate: requireNum(dto.usdRate, 'курс USD'),
-        eurRate: requireNum(dto.eurRate, 'курс EUR'),
+        cnyRate: requirePositiveRate(dto.cnyRate, 'курс CNY'),
+        usdRate: requirePositiveRate(dto.usdRate, 'курс USD'),
+        eurRate: requirePositiveRate(dto.eurRate, 'курс EUR'),
         transferCommissionPct: SHORT_INCOTERM_DEFAULTS.transferCommissionPct,
         customsAdValoremPct: SHORT_INCOTERM_DEFAULTS.customsAdValoremPct,
         customsWeightPct: SHORT_INCOTERM_DEFAULTS.customsWeightPct,
         vatPct: SHORT_INCOTERM_DEFAULTS.vatPct,
-        markupPct: requireNum(dto.markupPct, 'наценку'),
+        // EXW-наценка на бренде; в профиле всегда 0
+        markupPct: 0,
         agentRub: SHORT_INCOTERM_DEFAULTS.agentRub,
         warehousePortUsd: SHORT_INCOTERM_DEFAULTS.warehousePortUsd,
         fobUsd: SHORT_INCOTERM_DEFAULTS.fobUsd,
@@ -710,9 +729,9 @@ export class PricingAdminService {
       containerType: String(dto.containerType ?? '').trim() || '40',
       containerMaxWeightKg: dto.containerMaxWeightKg,
       containerMaxVolumeM3: dto.containerMaxVolumeM3,
-      cnyRate: requireNum(dto.cnyRate, 'курс CNY'),
-      usdRate: requireNum(dto.usdRate, 'курс USD'),
-      eurRate: requireNum(dto.eurRate, 'курс EUR'),
+      cnyRate: requirePositiveRate(dto.cnyRate, 'курс CNY'),
+      usdRate: requirePositiveRate(dto.usdRate, 'курс USD'),
+      eurRate: requirePositiveRate(dto.eurRate, 'курс EUR'),
       transferCommissionPct: requireNum(dto.transferCommissionPct, 'комиссию перевода'),
       customsAdValoremPct: requireNum(dto.customsAdValoremPct, 'адвалорную пошлину'),
       customsWeightPct: requireNum(dto.customsWeightPct, 'пошлину по весу'),
@@ -724,6 +743,26 @@ export class PricingAdminService {
       portMskRub: requireNum(dto.portMskRub, 'порт → склад'),
       extraLogisticsRub: requireNum(dto.extraLogisticsRub, 'доп. логистику'),
     };
+  }
+
+  /** Курсы FX: строго > 0 (0 превращает FORMULA в «только логистика»). */
+  private assertPositiveRates(dto: {
+    cnyRate?: number;
+    usdRate?: number;
+    eurRate?: number;
+  }): void {
+    const check = (value: number | undefined, label: string) => {
+      if (value === undefined) return;
+      if (!Number.isFinite(value) || value <= 0) {
+        throw new BadRequestException(`Укажите положительный ${label} (не 0)`);
+      }
+      if (value > 1_000_000) {
+        throw new BadRequestException(`${label}: слишком большое значение`);
+      }
+    };
+    check(dto.cnyRate, 'курс CNY');
+    check(dto.usdRate, 'курс USD');
+    check(dto.eurRate, 'курс EUR');
   }
 
   private normOptionalContainerMax(raw: number | null | undefined): Prisma.Decimal | null {
@@ -752,9 +791,15 @@ export class PricingAdminService {
     }
   }
 
-  private async assertCategoriesExist(ids: string[]) {
+  private async assertCategoriesExist(
+    ids: string[],
+    opts: { requireNonEmpty?: boolean } = {},
+  ) {
     if (!ids.length) {
-      throw new BadRequestException('Выберите хотя бы одну категорию');
+      if (opts.requireNonEmpty !== false) {
+        throw new BadRequestException('Выберите хотя бы одну категорию');
+      }
+      return;
     }
     const rows = await this.prisma.category.findMany({
       where: { id: { in: ids } },
@@ -763,5 +808,40 @@ export class PricingAdminService {
     if (rows.length !== ids.length) {
       throw new BadRequestException('Некоторые категории не найдены');
     }
+  }
+
+  /**
+   * Одна категория — не больше одного профиля на пару (market, incoterm).
+   */
+  private async assertCategoriesAvailable(
+    categoryIds: string[],
+    market: PricingMarketCode,
+    incoterm: PricingIncotermCode,
+    excludeProfileId?: string,
+  ): Promise<void> {
+    const uniq = [...new Set(categoryIds.filter(Boolean))];
+    if (!uniq.length) return;
+    const conflicts = await this.prisma.pricingProfileCategory.findMany({
+      where: {
+        categoryId: { in: uniq },
+        profile: {
+          market,
+          incoterm,
+          ...(excludeProfileId ? { id: { not: excludeProfileId } } : {}),
+        },
+      },
+      select: {
+        categoryId: true,
+        category: { select: { name: true } },
+        profile: { select: { name: true } },
+      },
+    });
+    if (!conflicts.length) return;
+    const labels = conflicts
+      .map((c) => c.category.name?.trim() || c.categoryId)
+      .join(', ');
+    throw new BadRequestException(
+      `Категории уже привязаны к другому ${incoterm}-профилю рынка ${market}: ${labels}`,
+    );
   }
 }

@@ -47,12 +47,6 @@ function dec(n: number): Prisma.Decimal {
   return new Prisma.Decimal(Number.isFinite(n) ? n.toFixed(2) : '0');
 }
 
-function markupPct(raw: number | Prisma.Decimal | null | undefined): number {
-  if (raw == null) return 0;
-  const n = typeof raw === 'number' ? raw : raw.toNumber();
-  return Number.isFinite(n) && n > 0 ? n : 0;
-}
-
 function decCny(n: number): Prisma.Decimal {
   return new Prisma.Decimal(Number.isFinite(n) && n >= 0 ? n.toFixed(2) : '0');
 }
@@ -170,7 +164,7 @@ export class SourcingCommercialProposalService {
       quantity: row.quantity,
       unit: row.unit,
       costPriceCny: numFromDecimal(row.costPriceCny),
-      exwMarkupPct: markupPct(row.exwMarkupPct),
+      exwMarkupPct: 0,
       grossWeightKg: row.grossWeightKg != null ? numFromDecimal(row.grossWeightKg) : null,
       volumeM3: row.volumeM3 != null ? numFromDecimal(row.volumeM3) : null,
       offerUnitPrice: numFromDecimal(row.offerUnitPrice),
@@ -180,19 +174,17 @@ export class SourcingCommercialProposalService {
 
   private resolveOfferUnitPriceRubFromCalc(
     calcIn: PricingProfileCalcInput,
-    l: Pick<
-      SourcingCommercialProposalLineInputDto,
-      'costPriceCny' | 'grossWeightKg' | 'volumeM3' | 'exwMarkupPct'
-    >,
+    l: Pick<SourcingCommercialProposalLineInputDto, 'costPriceCny' | 'grossWeightKg' | 'volumeM3'>,
   ): number {
     const costPriceCny = Number.isFinite(l.costPriceCny) ? l.costPriceCny! : 0;
     if (costPriceCny <= 0) return 0;
     const { weightKg, volumeM3 } = resolveSourcingTypicalDims(l.grossWeightKg, l.volumeM3);
+    // DDP КП: голый себес ¥, без наценки EXW/бренда.
     const forward = forwardRetailFromProfileCalc(calcIn, {
       costPriceCny,
       weightKg,
       volumeM3,
-      exwMarkupPct: markupPct(l.exwMarkupPct),
+      exwMarkupPct: 0,
     });
     if (!forward.ok) {
       throw new BadRequestException('Некорректные ¥, вес или объём для расчёта цены');
@@ -208,18 +200,12 @@ export class SourcingCommercialProposalService {
     return ctx;
   }
 
-  private async defaultExwMarkupPct(): Promise<number> {
-    const profile = await this.pricingAdmin.findDefaultProfile('RU', 'EXW');
-    return markupPct(profile?.markupPct);
-  }
-
   private async buildLineCreatesFromRequestItems(
     request: RequestForKpInit,
     calcIn: PricingProfileCalcInput,
   ): Promise<Prisma.SourcingCommercialProposalLineCreateWithoutProposalInput[]> {
     const productCount = request.items.length;
     const lines: Prisma.SourcingCommercialProposalLineCreateWithoutProposalInput[] = [];
-    const exwMarkupPct = await this.defaultExwMarkupPct();
 
     for (let i = 0; i < request.items.length; i++) {
       const item = request.items[i]!;
@@ -234,14 +220,17 @@ export class SourcingCommercialProposalService {
       let offerUnitPrice = 0;
       const retailRub = parseExpectedBudgetRetailRub(item.expectedBudget);
       if (retailRub != null) {
-        const reverse = reverseRetailToCnyFromProfileCalc(calcIn, { retailRub, exwMarkupPct });
+        const reverse = reverseRetailToCnyFromProfileCalc(calcIn, {
+          retailRub,
+          exwMarkupPct: 0,
+        });
         if (reverse.ok) {
           costPriceCny = reverse.costPriceCny;
           const forward = forwardRetailFromProfileCalc(calcIn, {
             costPriceCny,
             weightKg: TYPICAL_SOURCING_WEIGHT_KG,
             volumeM3: TYPICAL_SOURCING_VOLUME_M3,
-            exwMarkupPct,
+            exwMarkupPct: 0,
           });
           if (forward.ok) offerUnitPrice = forward.retailRub;
         }
@@ -255,7 +244,7 @@ export class SourcingCommercialProposalService {
         quantity: Math.max(1, item.quantity),
         unit: (item.unit?.trim() || 'шт').slice(0, 32),
         costPriceCny: decCny(costPriceCny),
-        exwMarkupPct: new Prisma.Decimal(exwMarkupPct),
+        exwMarkupPct: new Prisma.Decimal(0),
         grossWeightKg: dec3(TYPICAL_SOURCING_WEIGHT_KG),
         volumeM3: dec6(TYPICAL_SOURCING_VOLUME_M3),
         offerUnitPrice: dec(offerUnitPrice),
@@ -432,7 +421,7 @@ export class SourcingCommercialProposalService {
                 quantity: l.quantity,
                 unit: l.unit.slice(0, 32),
                 costPriceCny: l.costPriceCny,
-                exwMarkupPct: l.exwMarkupPct,
+                exwMarkupPct: new Prisma.Decimal(0),
                 grossWeightKg: l.grossWeightKg,
                 volumeM3: l.volumeM3,
                 offerUnitPrice: l.offerUnitPrice,
@@ -520,7 +509,7 @@ export class SourcingCommercialProposalService {
             quantity: Math.max(1, Math.floor(l.quantity)),
             unit: (l.unit?.trim() || 'шт').slice(0, 32),
             costPriceCny: decCny(l.costPriceCny ?? 0),
-            exwMarkupPct: new Prisma.Decimal(markupPct(l.exwMarkupPct)),
+            exwMarkupPct: new Prisma.Decimal(0),
             grossWeightKg: dec3(weightKg),
             volumeM3: dec6(volumeM3),
             offerUnitPrice: dec(offerUnitPrice),
@@ -584,7 +573,6 @@ export class SourcingCommercialProposalService {
     const snapshotPrices = draft.lines.map((l) => {
       const offerUnitPrice = this.resolveOfferUnitPriceRubFromCalc(calcCtx.calcIn, {
         costPriceCny: numFromDecimal(l.costPriceCny),
-        exwMarkupPct: markupPct(l.exwMarkupPct),
         grossWeightKg: l.grossWeightKg != null ? numFromDecimal(l.grossWeightKg) : null,
         volumeM3: l.volumeM3 != null ? numFromDecimal(l.volumeM3) : null,
       });
@@ -646,7 +634,7 @@ export class SourcingCommercialProposalService {
               quantity: l.quantity,
               unit: l.unit,
               costPriceCny: l.costPriceCny,
-              exwMarkupPct: l.exwMarkupPct,
+              exwMarkupPct: new Prisma.Decimal(0),
               grossWeightKg: l.grossWeightKg,
               volumeM3: l.volumeM3,
               offerUnitPrice: l.offerUnitPrice,
@@ -732,7 +720,7 @@ export class SourcingCommercialProposalService {
           quantity: l.quantity,
           unit: l.unit,
           costPriceCny: l.costPriceCny,
-          exwMarkupPct: l.exwMarkupPct,
+          exwMarkupPct: 0,
           grossWeightKg: l.grossWeightKg,
           volumeM3: l.volumeM3,
           offerUnitPrice: l.offerUnitPrice,
@@ -767,7 +755,7 @@ export class SourcingCommercialProposalService {
             quantity: typeof l.quantity === 'number' ? l.quantity : 1,
             unit: String(l.unit ?? 'шт'),
             costPriceCny: numFromDecimal(l.costPriceCny as Prisma.Decimal),
-            exwMarkupPct: markupPct(l.exwMarkupPct as Prisma.Decimal | null | undefined),
+            exwMarkupPct: 0,
             grossWeightKg:
               l.grossWeightKg != null ? numFromDecimal(l.grossWeightKg as Prisma.Decimal) : null,
             volumeM3: l.volumeM3 != null ? numFromDecimal(l.volumeM3 as Prisma.Decimal) : null,
@@ -793,7 +781,7 @@ export class SourcingCommercialProposalService {
         quantity: l.quantity,
         unit: l.unit,
         costPriceCny: l.costPriceCny,
-        exwMarkupPct: l.exwMarkupPct,
+        exwMarkupPct: 0,
         grossWeightKg: l.grossWeightKg,
         volumeM3: l.volumeM3,
         offerUnitPrice: l.offerUnitPrice,
@@ -927,7 +915,6 @@ export class SourcingCommercialProposalService {
         quantity: qty,
         unit: 'шт',
         costPriceCny: cny,
-        exwMarkupPct: 0,
         grossWeightKg: nextWeight,
         volumeM3: nextVol,
         deliveryEta: null,
@@ -981,7 +968,6 @@ export class SourcingCommercialProposalService {
           quantity: l.quantity,
           unit: l.unit,
           costPriceCny: l.costPriceCny,
-          exwMarkupPct: markupPct(l.exwMarkupPct),
           grossWeightKg: l.grossWeightKg,
           volumeM3: l.volumeM3,
           deliveryEta: l.deliveryEta,
@@ -1023,7 +1009,6 @@ export class SourcingCommercialProposalService {
         quantity: qty,
         unit: l.unit,
         costPriceCny: cny,
-        exwMarkupPct: markupPct(l.exwMarkupPct),
         grossWeightKg: nextWeight,
         volumeM3: nextVol,
         deliveryEta: l.deliveryEta,

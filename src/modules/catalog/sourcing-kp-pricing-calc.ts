@@ -41,9 +41,10 @@ export function forwardRetailFromProfileCalc(
   ) {
     return { ok: false, error: 'INVALID_INPUT' };
   }
+  // DDP КП: голый себес ¥; наценка EXW/бренда не применяется.
   const { retailRub, mskRub, shareS } = calcMskAndRetailRub(calcIn, {
     costPriceCny,
-    exwMarkupPct: dto.exwMarkupPct,
+    exwMarkupPct: 0,
     grossWeightKg: weightKg,
     volumeM3,
   });
@@ -69,7 +70,7 @@ export function reverseRetailToCnyFromProfileCalc(
 
   const reverseAtTypical = calcCnyFromRetailRub(calcIn, dto.retailRub, {
     costPriceCny: 1,
-    exwMarkupPct: dto.exwMarkupPct,
+    exwMarkupPct: 0,
     grossWeightKg: TYPICAL_SOURCING_WEIGHT_KG,
     volumeM3: TYPICAL_SOURCING_VOLUME_M3,
   });
@@ -83,7 +84,7 @@ export function reverseRetailToCnyFromProfileCalc(
   const costPriceCny = reverseAtTypical.costPriceCny;
   const forwardAtDims = calcMskAndRetailRub(calcIn, {
     costPriceCny,
-    exwMarkupPct: dto.exwMarkupPct,
+    exwMarkupPct: 0,
     grossWeightKg: weightKg,
     volumeM3,
   });

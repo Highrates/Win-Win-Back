@@ -48,25 +48,49 @@ describe('UserGroupsService pricingProfileId', () => {
   });
 
   it('update: отклоняет EXW-профиль', async () => {
-    prisma.pricingProfile.findUnique.mockResolvedValue({ id: 'pp-exw', incoterm: 'EXW' });
+    prisma.pricingProfile.findUnique.mockResolvedValue({
+      id: 'pp-exw',
+      incoterm: 'EXW',
+      market: 'RU',
+    });
     await expect(
       svc.update('g1', { pricingProfileId: 'pp-exw' }),
     ).rejects.toBeInstanceOf(BadRequestException);
     await expect(svc.update('g1', { pricingProfileId: 'pp-exw' })).rejects.toThrow(
-      'К группе можно привязать только DDP-профиль',
+      /только DDP-профиль рынка Россия/,
     );
     expect(prisma.userGroup.update).not.toHaveBeenCalled();
   });
 
   it('update: отклоняет FCA-профиль', async () => {
-    prisma.pricingProfile.findUnique.mockResolvedValue({ id: 'pp-fca', incoterm: 'FCA' });
+    prisma.pricingProfile.findUnique.mockResolvedValue({
+      id: 'pp-fca',
+      incoterm: 'FCA',
+      market: 'RU',
+    });
     await expect(svc.update('g1', { pricingProfileId: 'pp-fca' })).rejects.toThrow(
-      'К группе можно привязать только DDP-профиль',
+      /только DDP-профиль рынка Россия/,
     );
   });
 
-  it('update: принимает DDP-профиль', async () => {
-    prisma.pricingProfile.findUnique.mockResolvedValue({ id: 'pp-ddp', incoterm: 'DDP' });
+  it('update: отклоняет DDP вне РФ (валюта ≠ ₽)', async () => {
+    prisma.pricingProfile.findUnique.mockResolvedValue({
+      id: 'pp-uz',
+      incoterm: 'DDP',
+      market: 'UZ',
+    });
+    await expect(svc.update('g1', { pricingProfileId: 'pp-uz' })).rejects.toThrow(
+      /только DDP-профиль рынка Россия/,
+    );
+    expect(prisma.userGroup.update).not.toHaveBeenCalled();
+  });
+
+  it('update: принимает DDP-профиль RU', async () => {
+    prisma.pricingProfile.findUnique.mockResolvedValue({
+      id: 'pp-ddp',
+      incoterm: 'DDP',
+      market: 'RU',
+    });
     await svc.update('g1', { pricingProfileId: 'pp-ddp' });
     expect(prisma.userGroup.update).toHaveBeenCalledWith(
       expect.objectContaining({

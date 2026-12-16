@@ -21,6 +21,11 @@ import {
   KP_PUBLISH_ALLOWED_ORDER_STATUSES,
   KP_PUBLISH_NEXT_STATUSES,
 } from '@win-win/order-status';
+import {
+  PRICING_MARKETS,
+  PRICING_MARKET_META,
+  type PricingMarketCode,
+} from '@win-win/pricing-markets';
 import { fetchAllowedMediaBuffer } from '../../common/media-fetch-allowlist';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PricingAdminService } from '../catalog/pricing-admin.service';
@@ -75,29 +80,39 @@ export class CommercialProposalService {
     private readonly pricingAdmin: PricingAdminService,
   ) {}
 
-  private async requireDefaultProfileCalc(): Promise<PricingProfileCalcInput> {
-    const ctx = await this.pricingAdmin.loadDefaultProfileCalcContext();
-    if (!ctx.ok) {
-      // Профиль в проде всегда есть; ветка — для локального/битого seed.
+  /** DDP-валюта строки → рынок профиля (не путать UZS/KZT/BYN с RU/DDP). */
+  private marketFromLineCurrency(currency: OrderLinePriceCurrency): PricingMarketCode {
+    for (const code of PRICING_MARKETS) {
+      if (PRICING_MARKET_META[code].currency === currency) return code;
+    }
+    return 'RU';
+  }
+
+  private async requireDdpProfileCalc(
+    market: PricingMarketCode = 'RU',
+  ): Promise<PricingProfileCalcInput> {
+    const profile = await this.pricingAdmin.findDefaultProfile(market, 'DDP');
+    if (!profile) {
       throw new BadRequestException(
-        'Основной профиль ценообразования недоступен (проверьте настройки каталога)',
+        market === 'RU'
+          ? 'Основной профиль ценообразования недоступен (проверьте настройки каталога)'
+          : `Нет основного DDP-профиля для рынка ${market}`,
       );
     }
-    return ctx.calcIn;
+    return this.pricingAdmin.profileToCalcInput(profile);
   }
 
   /**
-   * RUB retail → CNY for import diff preview at **exact** weight/volume (no typical fallback).
+   * Retail (валюта рынка) → CNY for import diff at **exact** weight/volume.
    * Returns null when dims missing or reverse fails — never blocks Excel export.
    */
-  private rubToCnyForExcel(
+  private retailToCnyForExcel(
     calcIn: PricingProfileCalcInput,
-    retailRub: number,
+    retailLocal: number,
     weightKg: number | null,
     volumeM3: number | null,
-    exwMarkupPct?: number | null,
   ): number | null {
-    if (!(retailRub > 0)) return null;
+    if (!(retailLocal > 0)) return null;
     if (
       weightKg == null ||
       !Number.isFinite(weightKg) ||
@@ -108,23 +123,22 @@ export class CommercialProposalService {
     ) {
       return null;
     }
-    const rev = calcCnyFromRetailRub(calcIn, retailRub, {
+    const rev = calcCnyFromRetailRub(calcIn, retailLocal, {
       costPriceCny: 1,
-      exwMarkupPct,
+      exwMarkupPct: 0,
       grossWeightKg: weightKg,
       volumeM3,
     });
     return rev.ok ? rev.costPriceCny : null;
   }
 
-  /** CNY from Excel → RUB offer at **exact** dims (no typical fallback). */
-  private cnyToRubForImport(
+  /** CNY from Excel → DDP offer в **валюте рынка** профиля (не всегда ₽). */
+  private cnyToLocalRetailForImport(
     calcIn: PricingProfileCalcInput,
     costPriceCny: number,
     weightKg: number | null,
     volumeM3: number | null,
     lineLabel?: string,
-    exwMarkupPct?: number | null,
   ): number {
     if (!(costPriceCny > 0)) return 0;
     const where = lineLabel ? ` (${lineLabel})` : '';
@@ -137,17 +151,19 @@ export class CommercialProposalService {
       volumeM3 <= 0
     ) {
       throw new BadRequestException(
-        `Некорректные ¥ / вес / объём для расчёта цены в ₽${where}`,
+        `Некорректные ¥ / вес / объём для расчёта DDP-цены${where}`,
       );
     }
     const fwd = forwardRetailFromProfileCalc(calcIn, {
       costPriceCny,
       weightKg,
       volumeM3,
-      exwMarkupPct,
+      exwMarkupPct: 0,
     });
     if (!fwd.ok) {
-      throw new BadRequestException(`Некорректные ¥ / вес / объём для расчёта цены в ₽${where}`);
+      throw new BadRequestException(
+        `Некорректные ¥ / вес / объём для расчёта DDP-цены${where}`,
+      );
     }
     return fwd.retailRub;
   }
@@ -507,11 +523,6 @@ export class CommercialProposalService {
     if (out.volumeLiters == null && vol != null && Number.isFinite(vol)) out.volumeLiters = vol;
     if (out.weightKg == null && w != null && Number.isFinite(w)) out.weightKg = w;
     return out as Prisma.InputJsonValue;
-  }
-
-  private async defaultExwMarkupPct(): Promise<number> {
-    const profile = await this.pricingAdmin.findDefaultProfile('RU', 'EXW');
-    return profile?.markupPct?.toNumber() ?? 0;
   }
 
   private async enrichLinesWithVariantGross<
@@ -945,8 +956,6 @@ export class CommercialProposalService {
         `PI excel import order=${orderId} invoiceNoHint=${parsed.invoiceNoHint.slice(0, 120)}`,
       );
     }
-    const calcIn = await this.requireDefaultProfileCalc();
-
     const {
       lines: draftLines,
       created,
@@ -964,12 +973,22 @@ export class CommercialProposalService {
     }
     const patchedIds = new Set(pairs.map((p) => p.line.id));
     const changes: PiExcelLineChange[] = [];
-    const exwMarkupPct = await this.defaultExwMarkupPct();
+    /** Кэш DDP-профилей по рынку строки (не всегда RU). */
+    const calcByMarket = new Map<PricingMarketCode, PricingProfileCalcInput>();
+    const calcForMarket = async (market: PricingMarketCode) => {
+      let calc = calcByMarket.get(market);
+      if (!calc) {
+        calc = await this.requireDdpProfileCalc(market);
+        calcByMarket.set(market, calc);
+      }
+      return calc;
+    };
 
-    const nextLines: CommercialProposalLineInputDto[] = draftLines.map((l) => {
+    const nextLines: CommercialProposalLineInputDto[] = [];
+    for (const l of draftLines) {
       const pair = pairs.find((p) => p.line.id === l.id);
       if (!pair) {
-        return {
+        nextLines.push({
           sourceOrderItemId: l.sourceOrderItemId,
           sortOrder: l.sortOrder,
           productId: l.productId,
@@ -981,7 +1000,8 @@ export class CommercialProposalService {
           discountPercent: l.discountPercent,
           deliveryEta: l.deliveryEta,
           lineNote: l.lineNote,
-        };
+        });
+        continue;
       }
       const { patch } = pair;
       const label =
@@ -995,30 +1015,48 @@ export class CommercialProposalService {
       const volumeBefore = volumeM3FromOrderSnapshot(l.snapshot);
       const weight = patch.weightKg ?? weightFromSnapshot(mergedSnap);
       const volume = patch.volumeM3 ?? volumeM3FromOrderSnapshot(mergedSnap);
-      const lineIsExwCny = this.isExwCnyLine(l.snapshot);
-      const price =
-        patch.unitPrice != null && Number.isFinite(patch.unitPrice) && patch.unitPrice >= 0
-          ? lineIsExwCny
-            ? patch.unitPrice
-            : this.cnyToRubForImport(calcIn, patch.unitPrice, weight, volume, label, exwMarkupPct)
-          : l.offerUnitPrice;
+      const lineCurrency = orderLinePriceCurrencyFromSnapshot(l.snapshot);
+      const lineIsExwCny = lineCurrency === 'CNY';
+      let price = l.offerUnitPrice;
+      if (patch.unitPrice != null && Number.isFinite(patch.unitPrice) && patch.unitPrice >= 0) {
+        if (lineIsExwCny) {
+          price = patch.unitPrice;
+        } else {
+          const market = this.marketFromLineCurrency(lineCurrency);
+          const calcIn = await calcForMarket(market);
+          price = this.cnyToLocalRetailForImport(
+            calcIn,
+            patch.unitPrice,
+            weight,
+            volume,
+            label,
+          );
+        }
+      }
 
       const fields: PiExcelLineChange['fields'] = [];
       pushFieldChange(fields, 'quantity', l.quantity, qty);
-      // Excel col F is CNY. EXW-строка: offer уже ¥ — без конвертации в ₽.
+      // Excel col F is CNY. EXW: offer уже ¥. DDP: ¥ → retail валюты рынка строки.
       if (patch.unitPrice != null && Number.isFinite(patch.unitPrice)) {
-        const beforeCny = lineIsExwCny
-          ? l.offerUnitPrice
-          : this.rubToCnyForExcel(
-              calcIn,
-              l.offerUnitPrice,
-              weightBefore,
-              volumeBefore,
-              exwMarkupPct,
-            );
+        let beforeCny: number | null = lineIsExwCny ? l.offerUnitPrice : null;
+        if (!lineIsExwCny) {
+          const market = this.marketFromLineCurrency(lineCurrency);
+          const calcIn = await calcForMarket(market);
+          beforeCny = this.retailToCnyForExcel(
+            calcIn,
+            l.offerUnitPrice,
+            weightBefore,
+            volumeBefore,
+          );
+        }
         pushFieldChange(fields, 'unitPriceCny', beforeCny, patch.unitPrice);
         if (!lineIsExwCny && price !== l.offerUnitPrice) {
-          pushFieldChange(fields, 'offerUnitPriceRub', null, price);
+          pushFieldChange(
+            fields,
+            lineCurrency === 'RUB' ? 'offerUnitPriceRub' : 'offerUnitPriceLocal',
+            null,
+            price,
+          );
         }
       }
       pushFieldChange(fields, 'weightKg', weightBefore, weightFromSnapshot(mergedSnap));
@@ -1043,7 +1081,7 @@ export class CommercialProposalService {
         changes.push({ lineId: l.id, label, excelRow: patch.excelRow, fields });
       }
 
-      return {
+      nextLines.push({
         sourceOrderItemId: l.sourceOrderItemId,
         sortOrder: l.sortOrder,
         productId: l.productId,
@@ -1055,8 +1093,8 @@ export class CommercialProposalService {
         discountPercent: l.discountPercent,
         deliveryEta: l.deliveryEta,
         lineNote: l.lineNote,
-      };
-    });
+      });
+    }
 
     const base = {
       dryRun,

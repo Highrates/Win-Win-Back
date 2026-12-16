@@ -3,7 +3,7 @@ import { Prisma, ProductPriceMode } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ProductSearchIndexService } from '../../meilisearch/product-search-index.service';
 import { PricingAdminService } from './pricing-admin.service';
-import { calcMskAndRetailRub, type PricingProfileCalcInput } from './pricing-calculation';
+import { calcMskAndRetailRub } from './pricing-calculation';
 
 export type VariantPricingInput = {
   price?: number | null;
@@ -21,48 +21,10 @@ export class CatalogVariantPricingService {
     private readonly productSearchIndex: ProductSearchIndexService,
   ) {}
 
-  /** Объём в м³ из поля формы (вручную). */
+  /** Объём в м³ из поля формы (вручную). Пишется в ProductVariant.volumeLiters (misnamed). */
   normalizeOptionalVolumeM3(raw: number | null | undefined): Prisma.Decimal | null {
     if (raw == null || !Number.isFinite(raw) || raw < 0) return null;
     return new Prisma.Decimal(raw);
-  }
-
-  private prismaPricingProfileToCalc(p: {
-    containerType: string;
-    containerMaxWeightKg: Prisma.Decimal | null;
-    containerMaxVolumeM3: Prisma.Decimal | null;
-    cnyRate: Prisma.Decimal;
-    usdRate: Prisma.Decimal;
-    eurRate: Prisma.Decimal;
-    transferCommissionPct: Prisma.Decimal;
-    customsAdValoremPct: Prisma.Decimal;
-    customsWeightPct: Prisma.Decimal;
-    vatPct: Prisma.Decimal;
-    markupPct: Prisma.Decimal;
-    agentRub: Prisma.Decimal;
-    warehousePortUsd: Prisma.Decimal;
-    fobUsd: Prisma.Decimal;
-    portMskRub: Prisma.Decimal;
-    extraLogisticsRub: Prisma.Decimal;
-  }): PricingProfileCalcInput {
-    return {
-      containerType: p.containerType,
-      containerMaxWeightKg: p.containerMaxWeightKg?.toNumber() ?? null,
-      containerMaxVolumeM3: p.containerMaxVolumeM3?.toNumber() ?? null,
-      cnyRate: p.cnyRate.toNumber(),
-      usdRate: p.usdRate.toNumber(),
-      eurRate: p.eurRate.toNumber(),
-      transferCommissionPct: p.transferCommissionPct.toNumber(),
-      customsAdValoremPct: p.customsAdValoremPct.toNumber(),
-      customsWeightPct: p.customsWeightPct.toNumber(),
-      vatPct: p.vatPct.toNumber(),
-      markupPct: p.markupPct.toNumber(),
-      agentRub: p.agentRub.toNumber(),
-      warehousePortUsd: p.warehousePortUsd.toNumber(),
-      fobUsd: p.fobUsd.toNumber(),
-      portMskRub: p.portMskRub.toNumber(),
-      extraLogisticsRub: p.extraLogisticsRub.toNumber(),
-    };
   }
 
   async resolveVariantPriceForWrite(
@@ -115,16 +77,10 @@ export class CatalogVariantPricingService {
       );
     }
 
-    const exwProfile = await this.pricingAdmin.findProfileForCategoryIds(
-      categoryIdsForMatch,
-      'RU',
-      'EXW',
-    );
-    const exwMarkupPct = exwProfile?.markupPct?.toNumber() ?? 0;
-
-    const { retailRub } = calcMskAndRetailRub(this.prismaPricingProfileToCalc(profile), {
+    // DDP не зависит от EXW/бренда: в формулу идёт голый себес ¥ с карточки.
+    const { retailRub } = calcMskAndRetailRub(this.pricingAdmin.profileToCalcInput(profile), {
       costPriceCny: cny,
-      exwMarkupPct,
+      exwMarkupPct: 0,
       grossWeightKg: wkg,
       volumeM3: vm3,
     });
@@ -153,7 +109,13 @@ export class CatalogVariantPricingService {
         },
       },
     });
-    const touchedProducts = new Set<string>();
+
+    type ProfileRow = NonNullable<
+      Awaited<ReturnType<PricingAdminService['findProfileForCategoryIds']>>
+    >;
+    const profileByCatKey = new Map<string, ProfileRow | null>();
+    const updates: { id: string; productId: string; retailRub: number }[] = [];
+
     for (const v of variants) {
       const cny = v.costPriceCny?.toNumber();
       const wkg = v.weightKg?.toNumber();
@@ -175,25 +137,37 @@ export class CatalogVariantPricingService {
         v.product.categoryId,
         ...v.product.productCategories.map((c) => c.categoryId),
       ];
-      const profile = await this.pricingAdmin.findProfileForCategoryIds(categoryIds, 'RU', 'DDP');
+      const catKey = [...new Set(categoryIds)].sort().join(',');
+      let profile = profileByCatKey.get(catKey);
+      if (profile === undefined) {
+        profile =
+          (await this.pricingAdmin.findProfileForCategoryIds(categoryIds, 'RU', 'DDP')) ?? null;
+        profileByCatKey.set(catKey, profile);
+      }
       if (!profile) continue;
-      const exwProfile = await this.pricingAdmin.findProfileForCategoryIds(
-        categoryIds,
-        'RU',
-        'EXW',
-      );
-      const { retailRub } = calcMskAndRetailRub(this.prismaPricingProfileToCalc(profile), {
+      const { retailRub } = calcMskAndRetailRub(this.pricingAdmin.profileToCalcInput(profile), {
         costPriceCny: cny,
-        exwMarkupPct: exwProfile?.markupPct?.toNumber() ?? 0,
+        exwMarkupPct: 0,
         grossWeightKg: wkg,
         volumeM3: vm3,
       });
-      await this.prisma.productVariant.update({
-        where: { id: v.id },
-        data: { price: new Prisma.Decimal(retailRub) },
-      });
-      touchedProducts.add(v.productId);
+      updates.push({ id: v.id, productId: v.productId, retailRub });
     }
+
+    const CHUNK = 50;
+    for (let i = 0; i < updates.length; i += CHUNK) {
+      const chunk = updates.slice(i, i + CHUNK);
+      await Promise.all(
+        chunk.map((u) =>
+          this.prisma.productVariant.update({
+            where: { id: u.id },
+            data: { price: new Prisma.Decimal(u.retailRub) },
+          }),
+        ),
+      );
+    }
+
+    const touchedProducts = new Set(updates.map((u) => u.productId));
     for (const pid of touchedProducts) {
       void this.productSearchIndex.syncProduct(pid);
     }

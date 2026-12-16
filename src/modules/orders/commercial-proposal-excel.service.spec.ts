@@ -9,9 +9,46 @@ describe('CommercialProposalService.importExcelToDraft', () => {
     assertXlsxUpload: ReturnType<typeof vi.fn>;
     parseWorkbook: ReturnType<typeof vi.fn>;
   };
-  let pricingAdmin: { loadDefaultProfileCalcContext: ReturnType<typeof vi.fn> };
+  let pricingAdmin: {
+    findDefaultProfile: ReturnType<typeof vi.fn>;
+    profileToCalcInput: ReturnType<typeof vi.fn>;
+  };
   let svc: CommercialProposalService;
   let putDraftSpy: ReturnType<typeof vi.spyOn>;
+
+  const ruCalcIn = {
+    containerType: '40',
+    cnyRate: 11.5,
+    usdRate: 79,
+    eurRate: 91,
+    transferCommissionPct: 4,
+    customsAdValoremPct: 10,
+    customsWeightPct: 8,
+    vatPct: 22,
+    markupPct: 25,
+    agentRub: 50000,
+    warehousePortUsd: 950,
+    fobUsd: 4000,
+    portMskRub: 280000,
+    extraLogisticsRub: 141000,
+  };
+
+  const kzCalcIn = {
+    ...ruCalcIn,
+    cnyRate: 70,
+    usdRate: 480,
+    eurRate: 520,
+    agentRub: 0,
+    portMskRub: 0,
+    extraLogisticsRub: 0,
+    warehousePortUsd: 0,
+    fobUsd: 0,
+    transferCommissionPct: 0,
+    customsAdValoremPct: 0,
+    customsWeightPct: 0,
+    vatPct: 0,
+    markupPct: 10,
+  };
 
   const draftLines = [
     {
@@ -111,26 +148,13 @@ describe('CommercialProposalService.importExcelToDraft', () => {
     };
 
     pricingAdmin = {
-      loadDefaultProfileCalcContext: vi.fn().mockResolvedValue({
-        ok: true,
-        calcIn: {
-          containerType: '40',
-          cnyRate: 11.5,
-          usdRate: 79,
-          eurRate: 91,
-          transferCommissionPct: 4,
-          customsAdValoremPct: 10,
-          customsWeightPct: 8,
-          vatPct: 22,
-          markupPct: 25,
-          agentRub: 50000,
-          warehousePortUsd: 950,
-          fobUsd: 4000,
-          portMskRub: 280000,
-          extraLogisticsRub: 141000,
-        },
+      findDefaultProfile: vi.fn().mockImplementation(async (market = 'RU') => {
+        if (market === 'KZ') return { id: 'kz-ddp', market: 'KZ' };
+        return { id: 'ru-ddp', market: 'RU' };
       }),
-      findDefaultProfile: vi.fn().mockResolvedValue({ markupPct: { toNumber: () => 20 } }),
+      profileToCalcInput: vi.fn().mockImplementation((profile: { market?: string }) =>
+        profile.market === 'KZ' ? kzCalcIn : ruCalcIn,
+      ),
     };
 
     svc = new CommercialProposalService(
@@ -190,6 +214,91 @@ describe('CommercialProposalService.importExcelToDraft', () => {
     expect(savedLines[1]!.quantity).toBe(1); // unmatched line unchanged
     expect(savedLines[0]!.offerUnitPrice).toBeGreaterThan(0); // CNY→RUB
     expect(savedLines[0]!.offerUnitPrice).not.toBe(100);
+    expect(pricingAdmin.findDefaultProfile).toHaveBeenCalledWith('RU', 'DDP');
+  });
+
+  it('DDP KZT: ¥→₸ через KZ-профиль, не через RU', async () => {
+    const kzLine = {
+      ...draftLines[0],
+      offerUnitPrice: 50_000,
+      snapshot: {
+        productName: 'Chair',
+        weightKg: 10,
+        volumeLiters: 0.2,
+        incoterm: 'DDP',
+        priceCurrency: 'KZT',
+      },
+    };
+    prisma.commercialProposal.findFirst.mockResolvedValue({
+      id: 'draft-1',
+      orderId: 'ord1',
+      versionNumber: 0,
+      status: CommercialProposalStatus.DRAFT,
+      publishedAt: null,
+      publishedByUserId: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      lines: [kzLine],
+    });
+    vi.spyOn(svc, 'getDraft').mockResolvedValue({
+      id: 'draft-1',
+      orderId: 'ord1',
+      versionNumber: 0,
+      status: 'DRAFT',
+      publishedAt: null,
+      publishedByUserId: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      lines: [
+        {
+          id: 'line-1',
+          sourceOrderItemId: 'oi-1',
+          sortOrder: 0,
+          productId: 'p1',
+          productVariantId: null,
+          quantity: 2,
+          unit: 'шт',
+          snapshot: kzLine.snapshot,
+          offerUnitPrice: 50_000,
+          discountPercent: null,
+          deliveryEta: null,
+          lineNote: null,
+        },
+      ],
+    } as never);
+
+    piExcel.parseWorkbook.mockResolvedValue({
+      invoiceNoHint: null,
+      emptyMatchKeyRows: [],
+      lines: [
+        {
+          excelRow: 12,
+          no: 1,
+          matchKey: 'OI:oi-1',
+          quantity: 2,
+          unitPrice: 100,
+          description: null,
+          productSizeMm: null,
+          weightKg: 10,
+          volumeM3: 0.2,
+          modelName: 'Chair',
+        },
+      ],
+    });
+
+    const result = await svc.importExcelToDraft('ord1', {
+      buffer: Buffer.from('x'),
+      originalname: 'a.xlsx',
+      mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    } as Express.Multer.File);
+
+    expect(pricingAdmin.findDefaultProfile).toHaveBeenCalledWith('KZ', 'DDP');
+    const savedLines = putDraftSpy.mock.calls[0]![1];
+    // KZ: 100¥ × 70 × 1.1 = 7700 (без логистики в kzCalcIn)
+    expect(savedLines[0]!.offerUnitPrice).toBe(7700);
+    expect(result.changes.some((c) => c.fields.some((f) => f.field === 'offerUnitPriceLocal'))).toBe(
+      true,
+    );
   });
 
   it('EXW-строка: ¥ из Excel пишется в offer без CNY→RUB', async () => {

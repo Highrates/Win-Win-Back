@@ -194,6 +194,14 @@ export class CreateBrandAdminDto {
   @IsOptional()
   @IsIn(['PREMIUM', 'STANDARD'])
   segment?: 'PREMIUM' | 'STANDARD';
+
+  /** EXW-наценка на закупочный ¥, %. Пусто/не задано → 0. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  exwMarkupPct?: number | null;
 }
 
 export class UpdateBrandAdminDto {
@@ -268,6 +276,14 @@ export class UpdateBrandAdminDto {
   @IsOptional()
   @IsIn(['PREMIUM', 'STANDARD'])
   segment?: 'PREMIUM' | 'STANDARD';
+
+  /** EXW-наценка на закупочный ¥, %. Пусто → 0. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(1000)
+  exwMarkupPct?: number | null;
 }
 
 export class ReorderCategoriesDto {

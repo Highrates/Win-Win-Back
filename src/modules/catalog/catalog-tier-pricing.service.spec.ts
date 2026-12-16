@@ -74,67 +74,57 @@ describe('CatalogTierPricingService', () => {
     );
   });
 
-  it('minExwCnyByProductIds: наценка из EXW-профиля, не из варианта', async () => {
+  it('minExwCnyByProductIds: наценка с бренда, не из профиля', async () => {
     prisma.product.findMany.mockResolvedValue([
       {
         id: 'p1',
-        categoryId: 'cat-1',
-        productCategories: [],
+        brand: { exwMarkupPct: new Prisma.Decimal(20) },
         variants: [{ costPriceCny: new Prisma.Decimal(1000) }],
       },
     ]);
-    pricingAdmin.findProfileForCategoryIds.mockImplementation(
-      async (_ids: string[], _market = 'RU', incoterm = 'DDP') =>
-        incoterm === 'EXW' ? { markupPct: new Prisma.Decimal(20) } : null,
-    );
     const map = await svc.minExwCnyByProductIds(['p1']);
     expect(map.get('p1')).toBe(1200);
-    expect(pricingAdmin.findProfileForCategoryIds).toHaveBeenCalledWith(['cat-1'], 'RU', 'EXW');
+    expect(pricingAdmin.findProfileForCategoryIds).not.toHaveBeenCalled();
   });
 
-  it('листинг EXW = PDP EXW при одной наценке профиля', async () => {
-    pricingAdmin.findProfileForCategoryIds.mockImplementation(
-      async (_ids: string[], _market = 'RU', incoterm = 'DDP') =>
-        incoterm === 'EXW' ? { markupPct: new Prisma.Decimal(20) } : null,
-    );
+  it('листинг EXW = PDP EXW при одной наценке бренда', async () => {
     prisma.product.findMany.mockResolvedValue([
       {
         id: 'p1',
-        categoryId: 'cat-1',
-        productCategories: [],
+        brand: { exwMarkupPct: new Prisma.Decimal(20) },
         variants: [{ costPriceCny: new Prisma.Decimal(1000) }],
       },
     ]);
     const listing = await svc.minExwCnyByProductIds(['p1'], 'RU');
-    const pdp = await svc.quoteVariantsForMarket('RU', 'cat-1', [], [
-      {
-        price: new Prisma.Decimal(1),
-        priceMode: ProductPriceMode.FORMULA,
-        costPriceCny: new Prisma.Decimal(1000),
-        weightKg: new Prisma.Decimal(10),
-        volumeLiters: new Prisma.Decimal(1),
-      },
-    ]);
+    const pdp = await svc.quoteVariantsForMarket(
+      'RU',
+      'cat-1',
+      [],
+      [
+        {
+          price: new Prisma.Decimal(1),
+          priceMode: ProductPriceMode.FORMULA,
+          costPriceCny: new Prisma.Decimal(1000),
+          weightKg: new Prisma.Decimal(10),
+          volumeLiters: new Prisma.Decimal(1),
+        },
+      ],
+      20,
+    );
     expect(listing.get('p1')).toBe(1200);
     expect(pdp[0]?.exwCny).toBe(1200);
     expect(listing.get('p1')).toBe(pdp[0]?.exwCny);
   });
 
-  it('листинг EXW берёт наценку рынка, не всегда RU', async () => {
-    pricingAdmin.findProfileForCategoryIds.mockImplementation(
-      async (_ids: string[], market = 'RU', incoterm = 'DDP') => {
-        if (incoterm !== 'EXW') return null;
-        return { markupPct: new Prisma.Decimal(market === 'UZ' ? 50 : 20) };
-      },
-    );
+  it('наценка бренда одинакова для рынков; DDP без EXW-наценки', async () => {
     prisma.product.findMany.mockResolvedValue([
       {
         id: 'p1',
-        categoryId: 'cat-1',
-        productCategories: [],
+        brand: { exwMarkupPct: new Prisma.Decimal(50) },
         variants: [{ costPriceCny: new Prisma.Decimal(1000) }],
       },
     ]);
+    pricingAdmin.findProfileForCategoryIds.mockResolvedValue(null);
     const variant = {
       price: new Prisma.Decimal(1),
       priceMode: ProductPriceMode.FORMULA,
@@ -143,12 +133,11 @@ describe('CatalogTierPricingService', () => {
       volumeLiters: new Prisma.Decimal(1),
     };
     const listingUz = await svc.minExwCnyByProductIds(['p1'], 'UZ');
-    const pdpUz = await svc.quoteVariantsForMarket('UZ', 'cat-1', [], [variant]);
+    const pdpUz = await svc.quoteVariantsForMarket('UZ', 'cat-1', [], [variant], 50);
     const listingRu = await svc.minExwCnyByProductIds(['p1'], 'RU');
-    expect(listingRu.get('p1')).toBe(1200);
+    expect(listingRu.get('p1')).toBe(1500);
     expect(listingUz.get('p1')).toBe(1500);
     expect(listingUz.get('p1')).toBe(pdpUz[0]?.exwCny);
-    expect(pricingAdmin.findProfileForCategoryIds).toHaveBeenCalledWith(['cat-1'], 'UZ', 'EXW');
   });
 
   it('без userId — hits без изменений', async () => {
@@ -191,7 +180,7 @@ describe('CatalogTierPricingService', () => {
   });
 
   it('resolveVariantDisplayPricesForUser: PDP-варианты', async () => {
-    const prices = await svc.resolveVariantDisplayPricesForUser(
+    const { prices, tierApplies } = await svc.resolveVariantDisplayPricesForUser(
       'user-vip',
       'cat-1',
       [],
@@ -205,6 +194,7 @@ describe('CatalogTierPricingService', () => {
         },
       ],
     );
+    expect(tierApplies).toBe(true);
     expect(prices[0]).toBe(13_200);
   });
 
@@ -224,8 +214,9 @@ describe('CatalogTierPricingService', () => {
     });
     prisma.productVariant = { findFirst } as never;
 
+    // DDP/tier: голый себес ¥ × курс × наценка профиля (без бренда)
     const unit = await svc.resolveOrderLineUnitPriceRub('user-vip', 'p1', 'var-1', null);
-    expect(unit).toBe(15_840);
+    expect(unit).toBe(13_200);
   });
 
   it('resolveOrderLineUnitPriceRub: устаревшая колонка ₽ уступает формуле с наценкой', async () => {
@@ -247,8 +238,9 @@ describe('CatalogTierPricingService', () => {
       }),
     } as never;
 
+    // DDP без наценки бренда: 1000 × 12 × 1.1
     const unit = await svc.resolveOrderLineUnitPriceRub('user-1', 'p1', 'var-1', null);
-    expect(unit).toBe(15_840);
+    expect(unit).toBe(13_200);
   });
 
   it('resolveOrderLineUnitPriceRub: вне РФ без DDP-профиля — 0, не колонка ₽ РФ', async () => {
@@ -269,12 +261,37 @@ describe('CatalogTierPricingService', () => {
     expect(unit).toBe(0);
   });
 
-  it('quoteVariantsForMarket: наценка EXW-профиля и курс страны меняют EXW и DDP', async () => {
+  it('resolveOrderLineUnitPrice*: клиентский snapshot не подменяет server=0', async () => {
+    profileResolver.resolveGroupPricingProfileIdForUser.mockResolvedValue(null);
+    pricingAdmin.findProfileForCategoryIds.mockResolvedValue(null);
+    prisma.productVariant = {
+      findFirst: vi.fn().mockResolvedValue({
+        price: new Prisma.Decimal(200_000),
+        priceMode: ProductPriceMode.FORMULA,
+        costPriceCny: null,
+        weightKg: new Prisma.Decimal(10),
+        volumeLiters: new Prisma.Decimal(1),
+        product: {
+          categoryId: 'cat-1',
+          productCategories: [],
+          brand: { exwMarkupPct: new Prisma.Decimal(20) },
+        },
+      }),
+    } as never;
+
+    const clientSnap = { exwCny: 9999, catalogPriceMinRub: 88_000, catalogPriceMaxRub: 99_000 };
+    await expect(
+      svc.resolveOrderLineUnitPriceRub('user-1', 'p1', 'var-1', clientSnap, 'KZ'),
+    ).resolves.toBe(0);
+    await expect(
+      svc.resolveOrderLineUnitPriceCny('p1', 'var-1', clientSnap, 'KZ'),
+    ).resolves.toBe(0);
+  });
+
+  it('quoteVariantsForMarket: наценка бренда меняет EXW; DDP только от курса/профиля', async () => {
     pricingAdmin.findProfileForCategoryIds.mockImplementation(
       async (_ids: string[], market = 'RU', incoterm = 'DDP') => {
-        if (incoterm === 'EXW') {
-          return { markupPct: new Prisma.Decimal(20), cnyRate: market === 'UZ' ? 1600 : 11.5 };
-        }
+        if (incoterm !== 'DDP') return null;
         return { cnyRate: market === 'UZ' ? 1600 : 11.5 };
       },
     );
@@ -302,25 +319,17 @@ describe('CatalogTierPricingService', () => {
       volumeLiters: new Prisma.Decimal(0.15),
     };
 
-    const ru = await svc.quoteVariantsForMarket('RU', 'cat-1', [], [marked]);
-    const uz = await svc.quoteVariantsForMarket('UZ', 'cat-1', [], [marked]);
-
-    pricingAdmin.findProfileForCategoryIds.mockImplementation(
-      async (_ids: string[], market = 'RU', incoterm = 'DDP') => {
-        if (incoterm === 'EXW') return null;
-        return { cnyRate: market === 'UZ' ? 1600 : 11.5 };
-      },
-    );
-    const ruPlain = await svc.quoteVariantsForMarket('RU', 'cat-1', [], [marked]);
+    const ru = await svc.quoteVariantsForMarket('RU', 'cat-1', [], [marked], 20);
+    const uz = await svc.quoteVariantsForMarket('UZ', 'cat-1', [], [marked], 20);
+    const ruPlain = await svc.quoteVariantsForMarket('RU', 'cat-1', [], [marked], 0);
 
     expect(pricingAdmin.findProfileForCategoryIds).toHaveBeenCalledWith(['cat-1'], 'RU', 'DDP');
-    expect(pricingAdmin.findProfileForCategoryIds).toHaveBeenCalledWith(['cat-1'], 'RU', 'EXW');
     expect(pricingAdmin.findProfileForCategoryIds).toHaveBeenCalledWith(['cat-1'], 'UZ', 'DDP');
     expect(ru[0]?.exwCny).toBe(1200);
     expect(ruPlain[0]?.exwCny).toBe(1000);
-    expect(ru[0]?.ddpAmount).toBe(15_180);
-    expect(uz[0]?.ddpAmount).toBe(2_112_000);
-    expect(ru[0]!.ddpAmount!).toBeGreaterThan(ruPlain[0]!.ddpAmount!);
+    // DDP не зависит от наценки бренда
+    expect(ru[0]?.ddpAmount).toBe(ruPlain[0]?.ddpAmount);
+    expect(uz[0]?.ddpAmount).toBeGreaterThan(ru[0]!.ddpAmount!);
   });
 
   it('quoteVariantsForMarket: без профиля DDP нет, ручная цена только у России', async () => {
@@ -338,11 +347,11 @@ describe('CatalogTierPricingService', () => {
     expect(kz[0]).toEqual({ exwCny: null, ddpAmount: null });
   });
 
-  it('resolveOrderLineUnitPriceRub: наценка в формуле РФ; вне РФ — quote рынка, не ₽ колонка', async () => {
+  it('resolveOrderLineUnitPriceRub: DDP без наценки бренда; вне РФ — quote рынка', async () => {
     profileResolver.resolveGroupPricingProfileIdForUser.mockResolvedValue(null);
     pricingAdmin.findProfileForCategoryIds.mockImplementation(
       async (_ids: string[], market = 'RU', incoterm = 'DDP') => {
-        if (incoterm === 'EXW') return { markupPct: new Prisma.Decimal(20) };
+        if (incoterm !== 'DDP') return null;
         return { cnyRate: market === 'UZ' ? 1600 : 11.5 };
       },
     );
@@ -375,8 +384,9 @@ describe('CatalogTierPricingService', () => {
 
     const ru = await svc.resolveOrderLineUnitPriceRub('user-1', 'p1', 'var-1', null, 'RU');
     const uz = await svc.resolveOrderLineUnitPriceRub('user-1', 'p1', 'var-1', null, 'UZ');
-    expect(ru).toBe(15_180);
-    expect(uz).toBe(2_112_000);
+    // DDP от голого себеса 1000¥ (без бренд-наценки)
+    expect(ru).toBe(12_650);
+    expect(uz).toBe(1_760_000);
     expect(uz).not.toBe(200_000);
   });
 
@@ -404,12 +414,9 @@ describe('CatalogTierPricingService', () => {
     expect(out[0].priceMax).toBe(55_000);
   });
 
-  it('resolveOrderLineUnitAmount EXW: ¥ с наценкой профиля рынка', async () => {
+  it('resolveOrderLineUnitAmount EXW: ¥ с наценкой бренда', async () => {
     profileResolver.resolveGroupPricingProfileIdForUser.mockResolvedValue(null);
-    pricingAdmin.findProfileForCategoryIds.mockImplementation(
-      async (_ids: string[], _market = 'RU', incoterm = 'DDP') =>
-        incoterm === 'EXW' ? { markupPct: new Prisma.Decimal(20) } : null,
-    );
+    pricingAdmin.findProfileForCategoryIds.mockResolvedValue(null);
     prisma.productVariant = {
       findFirst: vi.fn().mockResolvedValue({
         price: new Prisma.Decimal(200_000),
@@ -417,7 +424,11 @@ describe('CatalogTierPricingService', () => {
         costPriceCny: new Prisma.Decimal(1000),
         weightKg: new Prisma.Decimal(10),
         volumeLiters: new Prisma.Decimal(1),
-        product: { categoryId: 'cat-1', productCategories: [] },
+        product: {
+          categoryId: 'cat-1',
+          productCategories: [],
+          brand: { exwMarkupPct: new Prisma.Decimal(20) },
+        },
       }),
     } as never;
 

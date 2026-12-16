@@ -3,7 +3,9 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
+  Logger,
   Param,
   Patch,
   Post,
@@ -78,6 +80,8 @@ const RICH_MEDIA_MAX_BYTES = 100 * 1024 * 1024;
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.ADMIN, UserRole.MODERATOR)
 export class CatalogAdminController {
+  private readonly logger = new Logger(CatalogAdminController.name);
+
   constructor(
     private readonly catalogAdmin: CatalogAdminService,
     private readonly curatedCollections: CuratedCollectionsAdminService,
@@ -201,7 +205,11 @@ export class CatalogAdminController {
   }
 
   @Post('brands')
-  createBrand(@Body() dto: CreateBrandAdminDto) {
+  createBrand(@Body() dto: CreateBrandAdminDto, @Req() req: Request) {
+    const role = (req as { user?: { role?: string } }).user?.role;
+    if (dto.exwMarkupPct !== undefined && role !== UserRole.ADMIN) {
+      throw new ForbiddenException('Наценку EXW бренда может менять только администратор');
+    }
     return this.catalogAdmin.createBrand(dto);
   }
 
@@ -211,7 +219,12 @@ export class CatalogAdminController {
   }
 
   @Patch('brands/:id')
-  updateBrand(@Param('id') id: string, @Body() dto: UpdateBrandAdminDto) {
+  updateBrand(@Param('id') id: string, @Body() dto: UpdateBrandAdminDto, @Req() req: Request) {
+    // Brand.exwMarkupPct — единственный рычаг EXW витрины; как профили — только ADMIN.
+    const role = (req as { user?: { role?: string } }).user?.role;
+    if (dto.exwMarkupPct !== undefined && role !== UserRole.ADMIN) {
+      throw new ForbiddenException('Наценку EXW бренда может менять только администратор');
+    }
     return this.catalogAdmin.updateBrand(id, dto);
   }
 
@@ -418,10 +431,12 @@ export class CatalogAdminController {
     return this.pricingAdmin.listProfiles();
   }
 
+  /** Глобальные курсы и логистика — только ADMIN (не модератор). */
   @Post('pricing-profiles')
+  @Roles(UserRole.ADMIN)
   async createPricingProfile(@Body() dto: UpsertPricingProfileAdminDto, @Req() req: Request) {
     const row = await this.pricingAdmin.createProfile(dto);
-    await this.catalogAdmin.recalculateAllFormulaProductPrices();
+    this.scheduleFormulaPriceRecalc(row.id);
     const path = (req.originalUrl || req.url || '').split('?')[0];
     await this.audit.log({
       action: AuditAction.CREATE,
@@ -435,13 +450,14 @@ export class CatalogAdminController {
   }
 
   @Patch('pricing-profiles/:id')
+  @Roles(UserRole.ADMIN)
   async updatePricingProfile(
     @Param('id') id: string,
     @Body() dto: PatchPricingProfileAdminDto,
     @Req() req: Request,
   ) {
     const row = await this.pricingAdmin.updateProfile(id, dto);
-    await this.catalogAdmin.recalculateAllFormulaProductPrices();
+    this.scheduleFormulaPriceRecalc(row.id);
     const path = (req.originalUrl || req.url || '').split('?')[0];
     await this.audit.log({
       action: AuditAction.UPDATE,
@@ -455,9 +471,10 @@ export class CatalogAdminController {
   }
 
   @Delete('pricing-profiles/:id')
+  @Roles(UserRole.ADMIN)
   async deletePricingProfile(@Param('id') id: string, @Req() req: Request) {
     const deleted = await this.pricingAdmin.deleteProfile(id);
-    await this.catalogAdmin.recalculateAllFormulaProductPrices();
+    this.scheduleFormulaPriceRecalc(id);
     const path = (req.originalUrl || req.url || '').split('?')[0];
     await this.audit.log({
       action: AuditAction.DELETE,
@@ -474,12 +491,19 @@ export class CatalogAdminController {
     return { ok: true };
   }
 
+  /** Колонка `price` — кэш; витрина/заказ читают live formula. Не блокируем HTTP. */
+  private scheduleFormulaPriceRecalc(profileId: string): void {
+    void this.catalogAdmin.recalculateAllFormulaProductPrices().catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error(`recalculateAllFormulaProductPrices after profile ${profileId}: ${msg}`);
+    });
+  }
+
   @Post('pricing-preview')
   previewPricing(@Body() dto: PricingPreviewAdminDto) {
     return this.pricingAdmin.previewRetailPrice({
       categoryIds: dto.categoryIds,
       costPriceCny: dto.costPriceCny,
-      exwMarkupPct: dto.exwMarkupPct,
       weightKg: dto.weightKg,
       volumeM3: dto.volumeM3,
       market: dto.market,
@@ -492,7 +516,6 @@ export class CatalogAdminController {
       retailRub: dto.retailRub,
       weightKg: dto.weightKg,
       volumeM3: dto.volumeM3,
-      exwMarkupPct: dto.exwMarkupPct,
     });
   }
 
@@ -502,7 +525,6 @@ export class CatalogAdminController {
       costPriceCny: dto.costPriceCny,
       weightKg: dto.weightKg,
       volumeM3: dto.volumeM3,
-      exwMarkupPct: dto.exwMarkupPct,
     });
   }
 

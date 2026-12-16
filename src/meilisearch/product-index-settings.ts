@@ -13,12 +13,13 @@ export async function applyProductIndexSearchSettings(
       'isActive',
       'productId',
       'price',
+      'exwCnyMin',
       'sizeLabels',
       'brandMaterialIds',
       'casesLinkedCount',
       'hasModel3d',
       'hasDrawing',
     ],
-    sortableAttributes: ['updatedAt', 'price', 'likesDisplayCount'],
+    sortableAttributes: ['updatedAt', 'price', 'exwCnyMin', 'likesDisplayCount'],
   });
 }

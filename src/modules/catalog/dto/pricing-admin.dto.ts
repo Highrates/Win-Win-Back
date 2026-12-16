@@ -7,11 +7,13 @@ import {
   IsIn,
   IsNumber,
   IsOptional,
+  IsPositive,
   IsString,
   Max,
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -25,16 +27,16 @@ export class UpsertPricingProfileAdminDto {
   @IsIn(['RU', 'UZ', 'KZ', 'BY'])
   market?: 'RU' | 'UZ' | 'KZ' | 'BY';
 
-  /** EXW / FCA — короткая форма; DDP — полная. После создания не меняется. */
+  /** EXW — короткая форма; DDP — полная. После создания не меняется. */
   @IsOptional()
-  @IsIn(['EXW', 'FCA', 'DDP'])
-  incoterm?: 'EXW' | 'FCA' | 'DDP';
+  @IsIn(['EXW', 'DDP'])
+  incoterm?: 'EXW' | 'DDP';
 
   @IsOptional()
   @IsBoolean()
   setAsPrimary?: boolean;
 
-  /** Для EXW/FCA необязателен — сервис подставит «40». */
+  /** Для EXW необязателен — сервис подставит «40». */
   @IsOptional()
   @IsString()
   @IsIn(['40', '20'])
@@ -52,19 +54,23 @@ export class UpsertPricingProfileAdminDto {
   @Min(0)
   containerMaxVolumeM3?: number | null;
 
+  /** Местной валюты рынка за 1 CNY (UZS может быть тысячами). 0 запрещён. */
   @Type(() => Number)
   @IsNumber()
-  @Min(0)
+  @IsPositive()
+  @Max(1_000_000)
   cnyRate!: number;
 
   @Type(() => Number)
   @IsNumber()
-  @Min(0)
+  @IsPositive()
+  @Max(1_000_000)
   usdRate!: number;
 
   @Type(() => Number)
   @IsNumber()
-  @Min(0)
+  @IsPositive()
+  @Max(1_000_000)
   eurRate!: number;
 
   @IsOptional()
@@ -127,7 +133,9 @@ export class UpsertPricingProfileAdminDto {
   @Min(0)
   extraLogisticsRub?: number;
 
+  /** EXW: можно пустой список (курс рынка). DDP: минимум одна категория. */
   @IsArray()
+  @ValidateIf((o) => String(o.incoterm ?? 'DDP').toUpperCase() !== 'EXW')
   @ArrayMinSize(1)
   @ArrayMaxSize(200)
   @IsString({ each: true })
@@ -166,19 +174,22 @@ export class PatchPricingProfileAdminDto {
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  @Min(0)
+  @IsPositive()
+  @Max(1_000_000)
   cnyRate?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  @Min(0)
+  @IsPositive()
+  @Max(1_000_000)
   usdRate?: number;
 
   @IsOptional()
   @Type(() => Number)
   @IsNumber()
-  @Min(0)
+  @IsPositive()
+  @Max(1_000_000)
   eurRate?: number;
 
   @IsOptional()
@@ -242,9 +253,9 @@ export class PatchPricingProfileAdminDto {
   @Min(0)
   extraLogisticsRub?: number;
 
+  /** EXW: можно `[]`. DDP: сервис требует ≥1. */
   @IsOptional()
   @IsArray()
-  @ArrayMinSize(1)
   @ArrayMaxSize(200)
   @IsString({ each: true })
   @MinLength(1, { each: true })
@@ -272,13 +283,6 @@ export class PricingPreviewAdminDto {
   @Type(() => Number)
   @IsNumber()
   volumeM3!: number;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  @Max(1000)
-  exwMarkupPct?: number | null;
 }
 
 export class PricingReversePreviewAdminDto {
@@ -298,13 +302,6 @@ export class PricingReversePreviewAdminDto {
   @IsNumber()
   @Min(0.000001)
   volumeM3?: number;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  @Max(1000)
-  exwMarkupPct?: number | null;
 }
 
 export class PricingForwardDefaultPreviewAdminDto {
@@ -322,13 +319,6 @@ export class PricingForwardDefaultPreviewAdminDto {
   @IsNumber()
   @Min(0.000001)
   volumeM3!: number;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  @Max(1000)
-  exwMarkupPct?: number | null;
 }
 
 export class PricingForwardDefaultPreviewLineAdminDto {
@@ -346,13 +336,6 @@ export class PricingForwardDefaultPreviewLineAdminDto {
   @IsNumber()
   @Min(0.000001)
   volumeM3!: number;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  @Max(1000)
-  exwMarkupPct?: number | null;
 }
 
 export class PricingForwardDefaultPreviewBatchAdminDto {

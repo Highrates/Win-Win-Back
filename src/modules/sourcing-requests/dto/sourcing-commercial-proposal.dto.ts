@@ -6,7 +6,6 @@ import {
   IsNumber,
   IsOptional,
   IsString,
-  Max,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -41,13 +40,6 @@ export class SourcingCommercialProposalLineInputDto {
   @IsNumber()
   @Min(0)
   costPriceCny!: number;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  @Min(0)
-  @Max(1000)
-  exwMarkupPct?: number | null;
 
   @IsOptional()
   @Type(() => Number)

@@ -1,3 +1,4 @@
+import { exwYuan } from '@win-win/pricing-markets';
 import { parseModificationSizeLabel } from './parse-modification-size';
 
 /** Строка для индекса: один документ = один товар (карточка витрины). */
@@ -19,6 +20,8 @@ export type ProductVariantSearchIndexRow = {
   sortPrice: number;
   priceMin: number;
   priceMax: number;
+  /** Мин. EXW ¥ (себес × наценка бренда). null = нет себеса (не индексировать как 0). */
+  exwCnyMin: number | null;
   /** Изображения товара (общая галерея) */
   images?: { url: string }[];
   /** Кейсы партнёров с этим товаром (публичный счётчик). */
@@ -56,6 +59,25 @@ export function priceToNumber(price: unknown): number {
   }
   const n = Number(price);
   return Number.isFinite(n) ? n : 0;
+}
+
+/**
+ * Мин. EXW ¥ по вариантам — тот же смысл, что `minExwCnyByProductIds`.
+ * Нет себеса → `null` (не 0: иначе Meili `exwCnyMin:asc` поднимает «пустые» первыми).
+ */
+export function minExwCnyFromVariantCosts(
+  variants: { costPriceCny: unknown }[],
+  exwMarkupPct: number | null | undefined,
+): number | null {
+  let min: number | null = null;
+  for (const v of variants) {
+    const cost = priceToNumber(v.costPriceCny);
+    if (!(cost > 0)) continue;
+    const exw = exwYuan(cost, exwMarkupPct);
+    if (!(exw > 0)) continue;
+    min = min == null ? exw : Math.min(min, exw);
+  }
+  return min;
 }
 
 export function collectSizeLabelsFromModifications(
@@ -131,6 +153,7 @@ export function buildProductSearchDocument(row: ProductVariantSearchIndexRow): R
     price: row.sortPrice,
     priceMin: row.priceMin,
     priceMax: row.priceMax,
+    exwCnyMin: row.exwCnyMin,
     thumbUrl,
     imageUrls,
     casesLinkedCount: row.casesLinkedCount ?? 0,
