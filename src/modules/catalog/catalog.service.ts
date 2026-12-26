@@ -1873,8 +1873,6 @@ export class CatalogService {
         where: {
           isActive: true,
           kind: CuratedCollectionKind.PRODUCT,
-          /** Рельсы главной (showOnHome) не дублируем на вкладке каталога. */
-          showOnHome: false,
         },
         orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
         include: {
